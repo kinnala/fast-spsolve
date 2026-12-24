@@ -1,0 +1,30 @@
+[build-system]
+requires = ["maturin>=1.9.4,<2"]
+build-backend = "maturin"
+
+[project]
+name = "frontlu"
+dynamic = ["version"]
+description = "Multifrontal sparse LU without BLAS: a drop-in replacement for SciPy's spsolve, splu and factorized"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.23", "scipy>=1.8"]
+license-files = ["LICENSES/*"]
+keywords = ["sparse", "LU", "linear systems", "direct solver", "multifrontal"]
+classifiers = [
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Mathematics",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[tool.maturin]
+python-source = "python"
+module-name = "frontlu._core"
+features = ["python"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["error"]

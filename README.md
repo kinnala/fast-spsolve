@@ -1,0 +1,130 @@
+# frontlu
+
+A sparse LU solver without BLAS or LAPACK, written in Rust, with a Python
+interface that replaces `spsolve`, `splu` and `factorized` of
+`scipy.sparse.linalg`:
+
+```diff
+-from scipy.sparse.linalg import spsolve, splu, factorized
++from frontlu import spsolve, splu, factorized
+```
+
+The factorization is multifrontal and supernodal, with threshold pivoting and
+delayed pivots, so it also handles saddle-point systems with zero diagonal
+blocks. It is multithreaded, and the results are bitwise identical for any
+number of threads. The solver was extracted from
+[skfemx](https://github.com/kinnala/skfemx).
+
+## Installation
+
+From a checkout, with a [Rust toolchain](https://rustup.rs) and a C compiler
+(for METIS):
+
+```
+pip install .
+```
+
+Python 3.10 or later, NumPy and SciPy are required.
+
+## Python
+
+```python
+import numpy as np
+from scipy.sparse import csc_array
+from frontlu import splu, spsolve
+
+A = csc_array([[4., 1., 0.], [1., 5., 2.], [0., 2., 6.]])
+b = np.array([5., 8., 8.])
+
+x = spsolve(A, b)
+
+lu = splu(A)
+x = lu.solve(b)              # also (n, k) arrays, and trans='T' or 'H'
+lu.L, lu.U, lu.perm_r, lu.perm_c
+
+lu2 = lu.refactorize(2 * A)  # other values, same pattern: reuses the analysis
+lu.info                      # ordering, delayed pivots, row matching
+```
+
+`frontlu.set_num_threads(n)` or the environment variable `RAYON_NUM_THREADS`
+limits the number of threads.
+
+### Differences from SciPy
+
+Arguments, types, warnings and exceptions follow SciPy. These things differ:
+
+* `permc_spec` also accepts `'AMD'`, `'ND'` and `'METIS'`. The default, and
+  SciPy's `'COLAMD'` and `'MMD_ATA'`, choose the ordering with the least
+  predicted work.
+* `diag_pivot_thresh` defaults to 0.01, which favours sparse factors over the
+  largest pivots. Solutions are corrected by iterative refinement (switched off
+  by `options=dict(IterRefine='NOREFINE')`), but the product `L @ U` can be a few
+  digits less accurate than SuperLU's. This shows mostly in single precision.
+* `relax`, `panel_size`, `use_umfpack` and options that tune SuperLU are
+  accepted and ignored.
+* All arithmetic is in double precision. For `float32` and `complex64`, only
+  the results are rounded, so they save no memory.
+* `splu` returns a `SparseLU` object, not a `SuperLU` instance.
+* `spilu` and `spsolve_triangular` are not included.
+
+## Rust
+
+```rust
+use frontlu::{Options, SparseLu, Trans};
+
+// column-compressed: [[4, 1, 0], [1, 5, 2], [0, 2, 6]]
+let colptr = [0, 2, 5, 7];
+let rowidx = [0, 1, 0, 1, 2, 1, 2];
+let values = [4.0, 1.0, 1.0, 5.0, 2.0, 2.0, 6.0];
+let lu = SparseLu::new(3, &colptr, &rowidx, &values, Options::default())?;
+let x = lu.solve(&[5.0, 8.0, 8.0], Trans::No)?;
+```
+
+`f64` and `Complex64` are supported. Cargo features: `parallel` (rayon) and
+`metis` are on by default, `python` builds the extension module.
+
+## Performance
+
+`python benchmarks/compare.py`: seconds for `splu`, on 2 cores of an x86-64
+virtual machine with SciPy 1.18.
+
+| Convection-diffusion matrix | n | frontlu | SciPy (SuperLU) |
+|---|---|---|---|
+| 2D | 90 000 | 0.19 | 0.47 |
+| 3D | 15 625 | 0.10 | 1.53 |
+| 2D, complex | 40 000 | 0.13 | 0.26 |
+| 2D, rows shuffled | 40 000 | 0.09 | 0.21 |
+
+The gain comes from dense blocks in the factors. For matrices whose factors stay
+very sparse, such as tridiagonal ones, SuperLU can be faster.
+
+## How it works
+
+1. If diagonal entries are missing and the pattern is far from symmetric, the
+   rows are permuted to put large entries on the diagonal (`matching.rs`).
+2. The pattern of A + Aᵀ is ordered by approximate minimum degree or nested
+   dissection (`amd.rs`, `symbolic.rs`), and the tree of supernodes is built.
+3. The fronts are factorized along the tree, in parallel (`tree.rs`, `lu.rs`),
+   with packed matrix products for AVX-512, AVX2, NEON or portable code
+   (`kernels.rs`).
+
+## Development
+
+```
+cargo test --release
+pip install maturin pytest && maturin develop --release && pytest
+```
+
+`tests.yml` runs both on Linux, macOS and Windows for every push. `wheels.yml`
+builds wheels when started by hand or for a tag `v*`, and publishes nothing.
+
+## License
+
+**No license has been chosen yet.** Most of the code comes from skfemx, which had
+no license at the time of extraction, so its authors have to choose one before
+others may use this package. Then add a `LICENSE` file, and `license` to
+`Cargo.toml` and `pyproject.toml`.
+
+Third-party code, with licenses in `LICENSES/`: `src/amd.rs` is a port of the AMD
+module of faer (MIT), itself a port of SuiteSparse AMD (BSD-3-Clause). METIS and
+GKlib (Apache-2.0) are compiled in unless the `metis` feature is off.
