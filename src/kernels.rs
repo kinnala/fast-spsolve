@@ -278,7 +278,7 @@ unsafe fn gemm_avx512(
 }
 
 #[cfg(target_arch = "x86_64")]
-fn has_avx512() -> bool {
+pub(crate) fn has_avx512() -> bool {
     use std::sync::atomic::{AtomicU8, Ordering};
     static S: AtomicU8 = AtomicU8::new(0);
     match S.load(Ordering::Relaxed) {
@@ -296,7 +296,7 @@ fn has_avx512() -> bool {
 }
 
 #[cfg(target_arch = "x86_64")]
-fn has_avx2_fma() -> bool {
+pub(crate) fn has_avx2_fma() -> bool {
     use std::sync::atomic::{AtomicU8, Ordering};
     static S: AtomicU8 = AtomicU8::new(0);
     match S.load(Ordering::Relaxed) {

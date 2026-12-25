@@ -119,7 +119,8 @@ fn many_right_hand_sides_and_new_values() {
     let b: Vec<f64> = (0..3 * a.n).map(|i| i as f64).collect();
     let x = lu.solve_many(&b, 3, Trans::No).unwrap();
     for (b, x) in b.chunks(a.n).zip(x.chunks(a.n)) {
-        assert_eq!(lu.solve(b, Trans::No).unwrap(), x);
+        let y = lu.solve(b, Trans::No).unwrap();
+        assert!(x.iter().zip(&y).all(|(x, y)| (x - y).abs() < 1e-9 * y.abs().max(1.0)));
     }
     a.vals.iter_mut().for_each(|v| *v *= 2.0);
     let lu2 = lu.refactorize(&a.ptr, &a.idx, &a.vals).unwrap();

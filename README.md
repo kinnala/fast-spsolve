@@ -17,7 +17,7 @@ number of threads. The solver was extracted from
 
 ## Installation
 
-From a checkout, with a [Rust toolchain](https://rustup.rs) and a C compiler
+From a checkout, with a [Rust toolchain](https://rustup.rs) (1.89 or later) and a C compiler
 (for METIS):
 
 ```
@@ -95,6 +95,12 @@ virtual machine with SciPy 1.18.
 | 2D, complex | 40 000 | 0.13 | 0.26 |
 | 2D, rows shuffled | 40 000 | 0.09 | 0.21 |
 
+Several right-hand sides are solved in blocks of up to 16, which is much faster
+than one by one: 16 of them take about 3 times as long as one, for the 3D
+finite element matrix with 50 000 unknowns that was used in development. Every
+solution is checked, and refined if necessary, which can double the time;
+`options=dict(IterRefine='NOREFINE')` skips this.
+
 The gain comes from dense blocks in the factors. For matrices whose factors stay
 very sparse, such as tridiagonal ones, SuperLU can be faster.
 
@@ -107,6 +113,8 @@ very sparse, such as tridiagonal ones, SuperLU can be faster.
 3. The fronts are factorized along the tree, in parallel (`tree.rs`, `lu.rs`),
    with packed matrix products for AVX-512, AVX2, NEON or portable code
    (`kernels.rs`).
+4. Solves handle blocks of right-hand sides, with independent subtrees in
+   parallel (`solve.rs`), followed by iterative refinement (`lib.rs`).
 
 ## Development
 

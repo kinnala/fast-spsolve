@@ -24,20 +24,22 @@ thread_local! {
 pub const THRESHOLD: f64 = 0.01;
 const NB: usize = 32;
 
-struct Front<T> {
-    np: usize,
-    nf: usize,
-    rows: Vec<usize>,
-    cols: Vec<usize>,
+pub(crate) struct Front<T> {
+    pub np: usize,
+    pub nf: usize,
+    pub rows: Vec<usize>,
+    pub cols: Vec<usize>,
     /// nf x np: unit-lower L below the diagonal, U11 on and above it
-    l: Vec<T>,
+    pub l: Vec<T>,
     /// np x (nf - np), leading dimension np
-    u: Vec<T>,
+    pub u: Vec<T>,
 }
 
 pub struct LuFactor<T> {
     pub sym: Arc<Symbolic>,
-    fronts: Vec<Front<T>>,
+    pub(crate) fronts: Vec<Front<T>>,
+    /// how the solves are split
+    pub(crate) plan: crate::solve::Plan,
     pub delayed: usize,
 }
 
@@ -339,109 +341,9 @@ impl<T: Scalar> LuFactor<T> {
         let lu = Lu { pool: tree::BufPool::new(par), diag_thresh, sym: &sym, colptr, rowidx, vals, rowptr, colidx, rvals };
         let outs = tree::run(&sym, &lu)?;
         let delayed = outs.iter().map(|o| o.1).sum();
-        let fronts = outs.into_iter().map(|o| o.0).collect();
-        Ok(LuFactor { sym, fronts, delayed })
-    }
-
-    /// Solve A x = b.
-    pub fn solve(&self, b: &[T]) -> Vec<T> {
-        let sym = &self.sym;
-        let n = sym.n;
-        // L y = P b, y indexed by row
-        let mut y: Vec<T> = (0..n).map(|p| b[sym.order[p]]).collect();
-        let mut t = vec![];
-        for fr in &self.fronts {
-            let (np, nf) = (fr.np, fr.nf);
-            t.clear();
-            t.extend(fr.rows.iter().map(|&r| y[r]));
-            for q in 0..np {
-                let x = t[q];
-                if x != T::ZERO {
-                    let (_, tail) = t.split_at_mut(q + 1);
-                    for (ti, &l) in tail.iter_mut().zip(&fr.l[q * nf + q + 1..(q + 1) * nf]) {
-                        *ti -= l * x;
-                    }
-                }
-            }
-            for (k, &r) in fr.rows.iter().enumerate() {
-                y[r] = t[k];
-            }
-        }
-        // U z = y, z indexed by column
-        let mut z = vec![T::ZERO; n];
-        let mut s = vec![];
-        for fr in self.fronts.iter().rev() {
-            let (np, nf) = (fr.np, fr.nf);
-            s.clear();
-            s.extend(fr.rows[..np].iter().map(|&r| y[r]));
-            for c in np..nf {
-                let x = z[fr.cols[c]];
-                if x != T::ZERO {
-                    for (si, &u) in s.iter_mut().zip(&fr.u[(c - np) * np..(c - np + 1) * np]) {
-                        *si -= u * x;
-                    }
-                }
-            }
-            for q in (0..np).rev() {
-                let x = s[q] / fr.l[q * nf + q];
-                s[q] = x;
-                if x != T::ZERO {
-                    for (si, &u) in s[..q].iter_mut().zip(&fr.l[q * nf..q * nf + q]) {
-                        *si -= u * x;
-                    }
-                }
-            }
-            for q in 0..np {
-                z[fr.cols[q]] = s[q];
-            }
-        }
-        let mut x = vec![T::ZERO; n];
-        for p in 0..n {
-            x[sym.order[p]] = z[p];
-        }
-        x
-    }
-
-    /// Solve A^T x = b (no conjugation).
-    pub fn solve_transposed(&self, b: &[T]) -> Vec<T> {
-        let dot = |a: &[T], b: &[T]| a.iter().zip(b).fold(T::ZERO, |s, (&x, &y)| s + x * y);
-        let sym = &self.sym;
-        let n = sym.n;
-        // U^T w = Q^T b: the input is indexed by column, w by pivot row
-        let mut y: Vec<T> = (0..n).map(|p| b[sym.order[p]]).collect();
-        let mut w = vec![T::ZERO; n];
-        let mut s: Vec<T> = vec![];
-        for fr in &self.fronts {
-            let (np, nf) = (fr.np, fr.nf);
-            s.clear();
-            s.extend(fr.cols[..np].iter().map(|&c| y[c]));
-            for q in 0..np {
-                let col = &fr.l[q * nf..q * nf + q + 1];
-                s[q] = (s[q] - dot(&col[..q], &s[..q])) / col[q];
-            }
-            for c in np..nf {
-                y[fr.cols[c]] -= dot(&fr.u[(c - np) * np..(c - np + 1) * np], &s);
-            }
-            for q in 0..np {
-                w[fr.rows[q]] = s[q];
-            }
-        }
-        // L^T x = w
-        for fr in self.fronts.iter().rev() {
-            let (np, nf) = (fr.np, fr.nf);
-            s.clear();
-            s.extend(fr.rows.iter().map(|&r| w[r]));
-            for q in (0..np).rev() {
-                let v = s[q] - dot(&fr.l[q * nf + q + 1..(q + 1) * nf], &s[q + 1..]);
-                s[q] = v;
-                w[fr.rows[q]] = v;
-            }
-        }
-        let mut x = vec![T::ZERO; n];
-        for p in 0..n {
-            x[sym.order[p]] = w[p];
-        }
-        x
+        let fronts: Vec<Front<T>> = outs.into_iter().map(|o| o.0).collect();
+        let plan = crate::solve::Plan::new(&sym, &fronts);
+        Ok(LuFactor { sym, fronts, plan, delayed })
     }
 
     /// Entries stored in the factors, zeros in the dense blocks included.

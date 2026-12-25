@@ -37,6 +37,9 @@ pub trait Scalar:
     fn mag(self) -> f64;
     fn conj(self) -> Self;
     fn is_finite(self) -> bool;
+    /// self - a * b, with fused multiply-adds if `FMA` is set.
+    #[doc(hidden)]
+    fn mul_sub<const FMA: bool>(self, a: Self, b: Self) -> Self;
     /// C (m x n) -= A (m x k) * B (k x n), all column-major.
     ///
     /// # Safety
@@ -63,6 +66,14 @@ impl Scalar for f64 {
     fn is_finite(self) -> bool {
         f64::is_finite(self)
     }
+    #[inline(always)]
+    fn mul_sub<const FMA: bool>(self, a: f64, b: f64) -> f64 {
+        if FMA {
+            (-a).mul_add(b, self)
+        } else {
+            self - a * b
+        }
+    }
     unsafe fn gemm_sub(
         m: usize, n: usize, k: usize, a: *const f64, lda: usize, b: *const f64, ldb: usize,
         c: *mut f64, ldc: usize, w: &mut Work, par: bool,
@@ -85,6 +96,13 @@ impl Scalar for Complex64 {
     #[inline(always)]
     fn is_finite(self) -> bool {
         self.re.is_finite() && self.im.is_finite()
+    }
+    #[inline(always)]
+    fn mul_sub<const FMA: bool>(self, a: Complex64, b: Complex64) -> Complex64 {
+        Complex64::new(
+            self.re.mul_sub::<FMA>(a.re, b.re).mul_sub::<FMA>(-a.im, b.im),
+            self.im.mul_sub::<FMA>(a.re, b.im).mul_sub::<FMA>(a.im, b.re),
+        )
     }
     unsafe fn gemm_sub(
         m: usize, n: usize, k: usize, a: *const Complex64, lda: usize, b: *const Complex64, ldb: usize,

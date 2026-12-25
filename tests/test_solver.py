@@ -86,12 +86,40 @@ def test_dense_row_and_column():
     assert check(A).nnz < 30_000
 
 
-def test_many_right_hand_sides():
-    A = sp.csc_array(grid(40))
-    lu, B = frontlu.splu(A), np.random.default_rng(0).random((1600, 70))
-    X = lu.solve(B)
-    for j in range(70):
-        np.testing.assert_array_equal(X[:, j], lu.solve(B[:, j]))
+def saddle_point(k):
+    """A 3D problem with constraints: delayed pivots at all levels of the tree."""
+    K, n = grid(k, 3), k**3
+    B = sp.eye(n // 5, n, k=3) - sp.eye(n // 5, n, k=40)
+    return sp.bmat([[K, B.T], [B, None]])
+
+
+@pytest.mark.parametrize("k", [1, 2, 3, 4, 7, 8, 9, 16, 17, 35])
+@pytest.mark.parametrize("trans", ["N", "T", "H"])
+@pytest.mark.parametrize("dtype", [float, complex])
+def test_blocks_of_right_hand_sides(k, trans, dtype):
+    """All block widths, for factors that are split into subtrees and not."""
+    for A in (grid(12), saddle_point(12), grid(60)[np.random.default_rng(0).permutation(3600)]):
+        A = sp.csc_array(A).astype(dtype)
+        if dtype is complex:
+            A.data *= np.exp(1j * np.arange(A.nnz) / A.nnz)
+        M = {"N": A, "T": A.T, "H": A.conj().T}[trans]
+        B = np.random.default_rng(k).standard_normal((A.shape[0], k)).astype(dtype)
+        for refine in ("NOREFINE", "DOUBLE"):
+            X = frontlu.splu(A, options=dict(IterRefine=refine)).solve(B, trans)
+            assert backward_error(M, X, B) < (1e-8 if refine == "NOREFINE" else 1e-12)
+
+
+def test_columns_are_refined_independently():
+    """One hard, one zero and one easy column."""
+    A = sp.csc_array(saddle_point(10))
+    n = A.shape[0]
+    B = np.zeros((n, 3))
+    B[:, 0] = 10 ** np.random.default_rng(0).uniform(-12, 12, n)
+    B[:, 2] = A @ np.ones(n)
+    X = frontlu.splu(A).solve(B)
+    assert (X[:, 1] == 0).all()
+    np.testing.assert_allclose(X[:, 2], 1, rtol=1e-9)
+    assert backward_error(A, X[:, 0], B[:, 0]) < 1e-12
 
 
 @pytest.mark.parametrize("shuffled", [False, True])
@@ -126,13 +154,15 @@ def threads():
 @pytest.mark.parametrize("dtype", [float, complex])
 def test_same_result_for_any_number_of_threads(threads, dtype):
     A = sp.csc_array(grid(20, 3)).astype(dtype)
-    b = np.random.default_rng(0).standard_normal((8000, 3)).astype(dtype)
+    b = np.random.default_rng(0).standard_normal((8000, 21)).astype(dtype)
     results = []
     for n in (1, 2, 4):
         threads(n)
-        results.append(frontlu.splu(A).solve(b))
-    np.testing.assert_array_equal(results[0], results[1])
-    np.testing.assert_array_equal(results[0], results[2])
+        lu = frontlu.splu(A)
+        results.append([lu.solve(b), lu.solve(b[:, 0]), lu.solve(b, "T"), lu.solve(b[:, 0], "T")])
+    for other in results[1:]:
+        for x, y in zip(results[0], other):
+            np.testing.assert_array_equal(x, y)
 
 
 def test_from_several_python_threads():

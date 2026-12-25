@@ -390,7 +390,7 @@ pub fn zeros_huge<T: Scalar>(len: usize) -> Result<Vec<T>, Error> {
 
 /// Zeroed vector whose pages the OS zeroes on first touch (`calloc`), but,
 /// unlike `vec![0; len]`, reporting a failed allocation.
-fn zeros_lazy<T: Scalar>(len: usize) -> Result<Vec<T>, Error> {
+pub(crate) fn zeros_lazy<T: Scalar>(len: usize) -> Result<Vec<T>, Error> {
     if len == 0 {
         return Ok(Vec::new());
     }
