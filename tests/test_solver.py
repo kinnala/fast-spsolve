@@ -188,3 +188,9 @@ def test_after_fork():
     ref = _solve_in_child(120)
     with multiprocessing.get_context("fork").Pool(2) as pool:
         assert pool.map_async(_solve_in_child, [120] * 4).get(timeout=120) == [ref] * 4
+
+
+def test_automatic_ordering():
+    """AMD where it is good enough; nested dissection or METIS in 3D."""
+    assert fast_spsolve.splu(sp.csc_array(grid(110))).info["ordering"] == "amd"
+    assert fast_spsolve.splu(sp.csc_array(grid(24, 3))).info["ordering"] != "amd"

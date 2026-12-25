@@ -253,6 +253,7 @@ def pardiso(A, threads):
 
     A = A.tocsr()
     A.sort_indices()
+    PyPardisoSolver()  # raises ImportError without MKL, e.g. on Apple Silicon
 
     def solve(b):
         # 11: real, 13: complex unsymmetric. PyPardiso only accepts real
@@ -292,7 +293,11 @@ def worker(solver, path, threads, repeat):
     """Time one solver on one matrix; prints the result as JSON."""
     A = sp.load_npz(path).tocsc()
     b = A @ np.random.default_rng(0).standard_normal(A.shape[0])
-    solve = SOLVERS[solver](A, threads)
+    try:
+        solve = SOLVERS[solver](A, threads)
+    except (ImportError, OSError) as e:
+        print("RESULT" + json.dumps({"missing": " ".join(str(e).split())}))
+        return
     solve(b)
     times = []
     for _ in range(repeat):
@@ -303,7 +308,8 @@ def worker(solver, path, threads, repeat):
 
 
 def run(solver, path, args):
-    """`worker` in a new process: its result, or {"failure": reason}."""
+    """`worker` in a new process: its result, or {"failure": reason}, or
+    {"missing": reason} if the solver cannot be loaded."""
     command = [sys.executable, os.path.abspath(__file__), "--worker", solver, path]
     command += ["--threads", str(args.threads), "--repeat", str(args.repeat)]
     threads = {f"{lib}_NUM_THREADS": str(args.threads) for lib in ("MKL", "OMP", "OPENBLAS", "RAYON")}
@@ -322,11 +328,18 @@ def run(solver, path, args):
 def table(rows, solvers, limit):
     """The Markdown table and its footnotes."""
     lines = ["| Problem | Unknowns | Nonzeros | " + " | ".join(solvers) + " |", "|---|--:|--:|" + "--:|" * len(solvers)]
-    notes = []
+    notes = [
+        f"{solver} is not available: {reasons[0]}"
+        for i, solver in enumerate(solvers)
+        if (reasons := [row[3][i]["missing"] for row in rows if "missing" in row[3][i]])
+    ]
     for title, n, nnz, results in rows:
         good = [r["time"] for r in results if "time" in r and r["error"] <= limit]
         cells = []
         for solver, r in zip(solvers, results):
+            if "missing" in r:
+                cells.append("n/a")
+                continue
             if "failure" in r:
                 notes.append(f"{title}, {solver}: {r['failure']}")
                 cells.append(f"failed [{len(notes)}]")
