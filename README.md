@@ -107,6 +107,9 @@ same machine (WebAssembly, one thread).
 | 2D, complex | 40 000 | **0.12** | 0.26 | **0.26** | 0.89 |
 | 2D, rows shuffled | 40 000 | **0.11** | 0.29 | **0.20** | 0.48 |
 
+`benchmarks/solvers.py` compares with rslab and PARDISO on ten problems, eight of
+them from finite elements, and prints a Markdown table.
+
 Several right-hand sides are solved in blocks of up to 16, which is much faster
 than one by one: 16 of them take about 3 times as long as one, for the 3D
 finite element matrix with 50 000 unknowns that was used in development. Every
