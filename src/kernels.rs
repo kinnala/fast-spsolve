@@ -345,6 +345,39 @@ unsafe fn gemm_dispatch(
     gemm_impl::<Portable<4, 4, false>>(m, n, k, a, lda, b, brs, bcs, c, ldc, lower, small, &mut w.apack, &mut w.bpack)
 }
 
+/// Define a function that is compiled for AVX-512, AVX2 and the baseline, and
+/// picks the version for this CPU when called.
+macro_rules! simd {
+    ($(#[$doc:meta])* fn $name:ident($($arg:ident: $ty:ty),*) $body:block) => {
+        $(#[$doc])*
+        #[inline]
+        fn $name<T: $crate::scalar::Scalar, const K: usize>($($arg: $ty),*) {
+            #[inline(always)]
+            fn body<T: $crate::scalar::Scalar, const K: usize, const FMA: bool>($($arg: $ty),*) $body
+            #[cfg(target_arch = "x86_64")]
+            {
+                #[target_feature(enable = "avx512f,avx512vl,avx2,fma")]
+                unsafe fn avx512<T: $crate::scalar::Scalar, const K: usize>($($arg: $ty),*) {
+                    body::<T, K, true>($($arg),*)
+                }
+                #[target_feature(enable = "avx2,fma")]
+                unsafe fn avx2<T: $crate::scalar::Scalar, const K: usize>($($arg: $ty),*) {
+                    body::<T, K, true>($($arg),*)
+                }
+                // SAFETY: called only if the CPU has these features
+                if crate::kernels::has_avx512() {
+                    return unsafe { avx512::<T, K>($($arg),*) };
+                }
+                if crate::kernels::has_avx2_fma() {
+                    return unsafe { avx2::<T, K>($($arg),*) };
+                }
+            }
+            body::<T, K, { cfg!(target_arch = "aarch64") }>($($arg),*)
+        }
+    };
+}
+pub(crate) use simd;
+
 /// Products below this many multiply-adds are never split over threads.
 /// Splitting costs a few microseconds of scheduling per block; at ~30
 /// GFlop/s per core, 2e7 multiply-adds take about 1 ms.

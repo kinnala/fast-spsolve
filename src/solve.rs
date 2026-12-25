@@ -9,6 +9,7 @@
 //! fronts above them follow one by one, with their large products split. How
 //! the work is divided depends on the factors only, and so do the results.
 
+use crate::kernels::simd;
 use crate::lu::{Front, LuFactor};
 use crate::scalar::Scalar;
 use crate::symbolic::{Symbolic, NONE};
@@ -133,38 +134,6 @@ fn axpy_row<T: Scalar, const K: usize, const FMA: bool>(y: &mut [T; K], a: T, x:
             y[r] = y[r].mul_sub::<FMA>(a, x[r]);
         }
     }
-}
-
-/// Define a function that is compiled for AVX-512, AVX2 and the baseline, and
-/// picks the version for this CPU when called.
-macro_rules! simd {
-    ($(#[$doc:meta])* fn $name:ident($($arg:ident: $ty:ty),*) $body:block) => {
-        $(#[$doc])*
-        #[inline]
-        fn $name<T: Scalar, const K: usize>($($arg: $ty),*) {
-            #[inline(always)]
-            fn body<T: Scalar, const K: usize, const FMA: bool>($($arg: $ty),*) $body
-            #[cfg(target_arch = "x86_64")]
-            {
-                #[target_feature(enable = "avx512f,avx512vl,avx2,fma")]
-                unsafe fn avx512<T: Scalar, const K: usize>($($arg: $ty),*) {
-                    body::<T, K, true>($($arg),*)
-                }
-                #[target_feature(enable = "avx2,fma")]
-                unsafe fn avx2<T: Scalar, const K: usize>($($arg: $ty),*) {
-                    body::<T, K, true>($($arg),*)
-                }
-                // SAFETY: called only if the CPU has these features
-                if crate::kernels::has_avx512() {
-                    return unsafe { avx512::<T, K>($($arg),*) };
-                }
-                if crate::kernels::has_avx2_fma() {
-                    return unsafe { avx2::<T, K>($($arg),*) };
-                }
-            }
-            body::<T, K, { cfg!(target_arch = "aarch64") }>($($arg),*)
-        }
-    };
 }
 
 simd! {
