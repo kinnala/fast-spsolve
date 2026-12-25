@@ -285,7 +285,7 @@ pub(crate) fn has_avx512() -> bool {
         1 => true,
         2 => false,
         _ => {
-            let ok = std::env::var("FRONTLU_NO_AVX512").is_err()
+            let ok = std::env::var("FAST_SPSOLVE_NO_AVX512").is_err()
                 && std::is_x86_feature_detected!("avx512f")
                 && std::is_x86_feature_detected!("avx512vl")
                 && std::is_x86_feature_detected!("fma");

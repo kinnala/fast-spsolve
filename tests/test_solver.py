@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 import scipy.sparse as sp
 
-import frontlu
+import fast_spsolve
 
 
 def backward_error(A, x, b):
@@ -19,7 +19,7 @@ def backward_error(A, x, b):
 
 def check(A, tol=1e-11):
     A = sp.csc_array(A)
-    lu = frontlu.splu(A)
+    lu = fast_spsolve.splu(A)
     b = np.random.default_rng(1).standard_normal(A.shape[0])
     assert backward_error(A, lu.solve(b), b) < tol
     assert backward_error(A.T, lu.solve(b, "T"), b) < tol
@@ -56,7 +56,7 @@ def test_saddle_point():
 def test_shuffled_rows():
     """Without the row matching, the factors would fill in completely."""
     A = grid(60)
-    fill = frontlu.splu(A.tocsc()).nnz
+    fill = fast_spsolve.splu(A.tocsc()).nnz
     lu = check(A[np.random.default_rng(0).permutation(3600)])
     assert lu.info["row_matching"] and lu.nnz < 2 * fill
 
@@ -105,7 +105,7 @@ def test_blocks_of_right_hand_sides(k, trans, dtype):
         M = {"N": A, "T": A.T, "H": A.conj().T}[trans]
         B = np.random.default_rng(k).standard_normal((A.shape[0], k)).astype(dtype)
         for refine in ("NOREFINE", "DOUBLE"):
-            X = frontlu.splu(A, options=dict(IterRefine=refine)).solve(B, trans)
+            X = fast_spsolve.splu(A, options=dict(IterRefine=refine)).solve(B, trans)
             assert backward_error(M, X, B) < (1e-8 if refine == "NOREFINE" else 1e-12)
 
 
@@ -116,7 +116,7 @@ def test_columns_are_refined_independently():
     B = np.zeros((n, 3))
     B[:, 0] = 10 ** np.random.default_rng(0).uniform(-12, 12, n)
     B[:, 2] = A @ np.ones(n)
-    X = frontlu.splu(A).solve(B)
+    X = fast_spsolve.splu(A).solve(B)
     assert (X[:, 1] == 0).all()
     np.testing.assert_allclose(X[:, 2], 1, rtol=1e-9)
     assert backward_error(A, X[:, 0], B[:, 0]) < 1e-12
@@ -130,7 +130,7 @@ def test_refactorize(shuffled, dtype):
         A = A[np.random.default_rng(0).permutation(900)]
     A = sp.csc_array(A).astype(dtype)
     b = np.ones(900, dtype)
-    lu = frontlu.splu(A)
+    lu = fast_spsolve.splu(A)
     x = lu.solve(b)
     A2 = A.copy()
     A2.data *= np.random.default_rng(1).uniform(0.9, 1.1, A.nnz)
@@ -147,8 +147,8 @@ def test_refactorize(shuffled, dtype):
 
 @pytest.fixture
 def threads():
-    yield frontlu.set_num_threads
-    frontlu.set_num_threads(0)
+    yield fast_spsolve.set_num_threads
+    fast_spsolve.set_num_threads(0)
 
 
 @pytest.mark.parametrize("dtype", [float, complex])
@@ -158,17 +158,18 @@ def test_same_result_for_any_number_of_threads(threads, dtype):
     results = []
     for n in (1, 2, 4):
         threads(n)
-        lu = frontlu.splu(A)
+        lu = fast_spsolve.splu(A)
         results.append([lu.solve(b), lu.solve(b[:, 0]), lu.solve(b, "T"), lu.solve(b[:, 0], "T")])
     for other in results[1:]:
         for x, y in zip(results[0], other):
             np.testing.assert_array_equal(x, y)
 
 
+@pytest.mark.skipif(sys.platform == "emscripten", reason="no threads")
 def test_from_several_python_threads():
     A, b = sp.csc_array(grid(60)), np.ones(3600)
-    ref, out = frontlu.spsolve(A, b), {}
-    workers = [threading.Thread(target=lambda i=i: out.update({i: frontlu.spsolve(A, b)})) for i in range(8)]
+    ref, out = fast_spsolve.spsolve(A, b), {}
+    workers = [threading.Thread(target=lambda i=i: out.update({i: fast_spsolve.spsolve(A, b)})) for i in range(8)]
     for w in workers:
         w.start()
     for w in workers:
@@ -177,7 +178,7 @@ def test_from_several_python_threads():
 
 
 def _solve_in_child(k):
-    return frontlu.spsolve(sp.csc_array(grid(k)), np.ones(k * k))[0]
+    return fast_spsolve.spsolve(sp.csc_array(grid(k)), np.ones(k * k))[0]
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs fork")

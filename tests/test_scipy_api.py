@@ -1,4 +1,4 @@
-"""frontlu against its namesakes in scipy.sparse.linalg: values, types, errors."""
+"""fast_spsolve against its namesakes in scipy.sparse.linalg: values, types, errors."""
 
 import inspect
 import warnings
@@ -9,7 +9,7 @@ import scipy.sparse as sp
 import scipy.sparse.linalg as sla
 from numpy.testing import assert_allclose, assert_array_equal
 
-import frontlu
+import fast_spsolve
 
 DTYPES = [np.float32, np.float64, np.complex64, np.complex128]
 N = 60
@@ -44,7 +44,7 @@ def superlu():
 
 @pytest.mark.parametrize("name", ["spsolve", "splu", "factorized"])
 def test_signature(name):
-    ours = inspect.signature(getattr(frontlu, name))
+    ours = inspect.signature(getattr(fast_spsolve, name))
     theirs = inspect.signature(getattr(sla, name))
     assert list(ours.parameters) == list(theirs.parameters)
     for key, p in ours.parameters.items():
@@ -58,7 +58,7 @@ def test_signature(name):
 def test_spsolve(dtype, fmt, shape):
     A, b = matrix(dtype).asformat(fmt), rhs(shape, dtype)
     before = A.copy(), b.copy()
-    x = frontlu.spsolve(A, b)
+    x = fast_spsolve.spsolve(A, b)
     if shape != (N, 0):
         ref = sla.spsolve(A, b)
         assert x.shape == ref.shape and x.dtype == ref.dtype
@@ -73,7 +73,7 @@ def test_spsolve(dtype, fmt, shape):
 def test_spsolve_mixed_types(a, b):
     A = sp.csc_array(np.array([[4, 1, 0], [1, 5, 2], [0, 2, 6]], dtype=a))
     b = np.array([5, 8, 8], dtype=b)
-    x, ref = frontlu.spsolve(A, b), sla.spsolve(A, b)
+    x, ref = fast_spsolve.spsolve(A, b), sla.spsolve(A, b)
     assert x.dtype == ref.dtype
     assert_allclose(x, 1, atol=1e-6)
 
@@ -83,7 +83,7 @@ def test_spsolve_mixed_types(a, b):
 def test_spsolve_sparse_rhs(cls, k):
     A = cls(matrix())
     b = sp.csc_array(sp.random(N, k, density=0.1, random_state=2))
-    x = frontlu.spsolve(A, b)
+    x = fast_spsolve.spsolve(A, b)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", sp.SparseEfficiencyWarning)
         ref = sla.spsolve(A, b)
@@ -98,7 +98,7 @@ def test_spsolve_sparse_rhs(cls, k):
 @pytest.mark.parametrize("shape", [(N,), (N, 1), (N, 5)])
 def test_splu_solve(dtype, trans, shape):
     A, b = matrix(dtype), rhs(shape, dtype)
-    x, ref = frontlu.splu(A).solve(b, trans), sla.splu(A).solve(b, trans)
+    x, ref = fast_spsolve.splu(A).solve(b, trans), sla.splu(A).solve(b, trans)
     assert x.shape == ref.shape and x.dtype == ref.dtype
     assert_allclose(x, ref, rtol=0, atol=tol(dtype) * abs(ref).max())
 
@@ -111,7 +111,7 @@ def test_factors(dtype, spec, shuffled):
     A = matrix(dtype)
     if shuffled:
         A = sp.csc_array(A.toarray()[np.random.default_rng(0).permutation(N)])
-    lu = frontlu.splu(A, permc_spec=spec)
+    lu = fast_spsolve.splu(A, permc_spec=spec)
     one, i = np.ones(N), np.arange(N)
     Pr = sp.csc_array((one, (lu.perm_r, i)))
     Pc = sp.csc_array((one, (i, lu.perm_c)))
@@ -124,14 +124,14 @@ def test_factors(dtype, spec, shuffled):
 
 def test_natural_ordering_keeps_the_order():
     A = matrix() + 10 * sp.csc_array(sp.eye(N))
-    lu = frontlu.splu(sp.csc_array(A), permc_spec="NATURAL")
+    lu = fast_spsolve.splu(sp.csc_array(A), permc_spec="NATURAL")
     assert_array_equal(lu.perm_c, np.arange(N))
     assert_array_equal(lu.perm_r, np.arange(N))
 
 
 def test_factorized():
     A, b = matrix(), rhs(N)
-    assert_allclose(frontlu.factorized(A)(b), sla.factorized(A)(b), atol=1e-12)
+    assert_allclose(fast_spsolve.factorized(A)(b), sla.factorized(A)(b), atol=1e-12)
 
 
 def test_splu_arguments():
@@ -142,13 +142,13 @@ def test_splu_arguments():
         dict(options=dict(Equil=False, IterRefine="SINGLE", SymmetricMode=True, DiagPivotThresh=0.5)),
         dict(options=dict(IterRefine="NOREFINE")),
     ]:
-        assert_allclose(frontlu.splu(A, **kw).solve(b), ref, atol=1e-10)
+        assert_allclose(fast_spsolve.splu(A, **kw).solve(b), ref, atol=1e-10)
     with pytest.raises(ValueError, match="column permutation"):
-        frontlu.splu(A, permc_spec="FOO")
+        fast_spsolve.splu(A, permc_spec="FOO")
     with pytest.raises(ValueError, match="threshold"):
-        frontlu.splu(A, diag_pivot_thresh=2)
+        fast_spsolve.splu(A, diag_pivot_thresh=2)
     with pytest.raises(TypeError, match="Foo"):
-        frontlu.splu(A, options=dict(Foo=1))
+        fast_spsolve.splu(A, options=dict(Foo=1))
 
 
 def test_warnings_for_other_formats():
@@ -156,41 +156,41 @@ def test_warnings_for_other_formats():
     ref = sla.spsolve(A, b)
     for M in (A.tocoo(), A.toarray(), sp.lil_array(A)):
         with pytest.warns(sp.SparseEfficiencyWarning, match="CSC or CSR"):
-            assert_allclose(frontlu.spsolve(M, b), ref, atol=1e-12)
+            assert_allclose(fast_spsolve.spsolve(M, b), ref, atol=1e-12)
     with pytest.warns(sp.SparseEfficiencyWarning, match="splu converted"):
-        frontlu.splu(A.tocsr())
+        fast_spsolve.splu(A.tocsr())
     with pytest.warns(sp.SparseEfficiencyWarning, match="when sparse b"):
-        frontlu.spsolve(A, sp.csr_array(np.eye(N)))
+        fast_spsolve.spsolve(A, sp.csr_array(np.eye(N)))
 
 
 def test_singular():
     A = sp.csc_array(np.array([[1.0, 1, 0], [1, 1, 0], [0, 0, 1]]))
     with pytest.raises(RuntimeError, match="Factor is exactly singular"):
-        frontlu.splu(A)
+        fast_spsolve.splu(A)
     for b in (np.ones(3), np.ones((3, 2))):
         with pytest.warns(sla.MatrixRankWarning, match="Matrix is exactly singular"):
-            x = frontlu.spsolve(A, b)
+            x = fast_spsolve.spsolve(A, b)
         assert x.shape == b.shape and np.isnan(x).all()
     with pytest.raises(RuntimeError):
-        frontlu.spsolve(A, sp.csc_array(np.eye(3)))
+        fast_spsolve.spsolve(A, sp.csc_array(np.eye(3)))
     # an empty column and unsymmetric pattern: found by the row matching
     with pytest.raises(RuntimeError):
-        frontlu.splu(sp.csc_array(np.array([[0.0, 1, 1], [0, 0, 1], [0, 0, 1]])))
+        fast_spsolve.splu(sp.csc_array(np.array([[0.0, 1, 1], [0, 0, 1], [0, 0, 1]])))
     with pytest.raises(RuntimeError):
-        frontlu.splu(A * np.nan)
+        fast_spsolve.splu(A * np.nan)
 
 
 def test_bad_arguments():
     A = matrix()
-    lu = frontlu.splu(A)
+    lu = fast_spsolve.splu(A)
     with pytest.raises(ValueError, match="square"):
-        frontlu.spsolve(A[:, :5], np.ones(N))
+        fast_spsolve.spsolve(A[:, :5], np.ones(N))
     with pytest.raises(ValueError, match="square"):
-        frontlu.splu(A[:, :5])
+        fast_spsolve.splu(A[:, :5])
     with pytest.raises(ValueError, match="square"):
-        frontlu.factorized(A[:, :5])
+        fast_spsolve.factorized(A[:, :5])
     with pytest.raises(ValueError, match="dimension mismatch"):
-        frontlu.spsolve(A, np.ones(N + 1))
+        fast_spsolve.spsolve(A, np.ones(N + 1))
     with pytest.raises(ValueError, match="incompatible size"):
         lu.solve(np.ones(N + 1))
     with pytest.raises(ValueError, match="too deep"):
@@ -203,13 +203,13 @@ def test_bad_arguments():
         lu.solve(sp.csc_array(np.eye(N)))
     if np.finfo(np.longdouble).eps < np.finfo(float).eps:  # no such type on Windows
         with pytest.raises(TypeError, match="cannot upcast"):
-            frontlu.splu(sp.csc_array(np.eye(3), dtype=np.longdouble))
+            fast_spsolve.splu(sp.csc_array(np.eye(3), dtype=np.longdouble))
 
 
 def test_empty():
     A = sp.csc_array(np.empty((0, 0)))
-    assert frontlu.spsolve(A, np.ones(0)).shape == (0,)
-    lu = frontlu.splu(A)
+    assert fast_spsolve.spsolve(A, np.ones(0)).shape == (0,)
+    lu = fast_spsolve.splu(A)
     assert lu.L.shape == lu.U.shape == (0, 0) and lu.solve(np.ones((0, 3))).shape == (0, 3)
 
 
@@ -220,7 +220,7 @@ def test_unsorted_and_duplicate_indices():
         A = sp.csc_array((data.copy(), indices.copy(), indptr.copy()), shape=(2, 2))
         if flag:
             A.has_canonical_format = True  # a wrong flag must not matter
-        assert_allclose(frontlu.splu(A).solve(np.array([5.0, 5.0])), [1, 1])
+        assert_allclose(fast_spsolve.splu(A).solve(np.array([5.0, 5.0])), [1, 1])
         assert_array_equal(A.indices, indices)  # the input is left alone
 
 
@@ -228,7 +228,7 @@ def test_corrupt_indices_are_rejected():
     A = matrix()
     A.indices[-1] = N + 5
     with pytest.raises(ValueError):
-        frontlu.splu(A)
+        fast_spsolve.splu(A)
 
 
 def test_int64_indices_and_memory_layouts():
@@ -237,14 +237,14 @@ def test_int64_indices_and_memory_layouts():
     B = rhs((2 * N, 6))
     ref = sla.spsolve(matrix(), B[::2, ::3].copy())
     for b in (B[::2, ::3], np.asfortranarray(B[::2, ::3]), np.ascontiguousarray(B[::2, ::3])):
-        assert_allclose(frontlu.spsolve(A, b), ref, atol=1e-12)
+        assert_allclose(fast_spsolve.spsolve(A, b), ref, atol=1e-12)
 
 
 def test_pydata_sparse():
     sparse = pytest.importorskip("sparse")
     A, b = matrix(), rhs(N)
     P = sparse.COO.from_scipy_sparse(A)
-    assert_allclose(frontlu.spsolve(P, b), sla.spsolve(A, b), atol=1e-12)
-    x = frontlu.spsolve(P, sparse.COO.from_numpy(np.eye(N)))
+    assert_allclose(fast_spsolve.spsolve(P, b), sla.spsolve(A, b), atol=1e-12)
+    x = fast_spsolve.spsolve(P, sparse.COO.from_numpy(np.eye(N)))
     assert isinstance(x, sparse.COO)
     assert_allclose(x.todense() @ A.toarray(), np.eye(N), atol=1e-11)

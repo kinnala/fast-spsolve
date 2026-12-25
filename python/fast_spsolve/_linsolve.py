@@ -286,7 +286,7 @@ def splu(A, permc_spec=None, diag_pivot_thresh=None, relax=None, panel_size=None
     --------
     >>> import numpy as np
     >>> from scipy.sparse import csc_array
-    >>> from frontlu import splu
+    >>> from fast_spsolve import splu
     >>> A = csc_array([[1., 0., 0.], [5., 0., 2.], [0., -1., 0.]])
     >>> splu(A).solve(np.array([1., 2., 3.]))
     array([ 1. , -3. , -1.5])

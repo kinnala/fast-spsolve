@@ -1,11 +1,11 @@
-//! The extension module `frontlu._core`; `python/frontlu` wraps it.
+//! The extension module `fast_spsolve._core`; `python/fast_spsolve` wraps it.
 
 use crate::{Complex64, Csc, Error, Options, Ordering, Scalar, SparseLu, Trans};
 use numpy::{Element, IntoPyArray, PyArray1, PyReadonlyArray1};
 use pyo3::exceptions::{PyMemoryError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 
-pyo3::create_exception!(frontlu._core, SingularError, PyRuntimeError, "The matrix is exactly singular.");
+pyo3::create_exception!(fast_spsolve._core, SingularError, PyRuntimeError, "The matrix is exactly singular.");
 
 fn err(e: Error) -> PyErr {
     match e {
@@ -15,9 +15,9 @@ fn err(e: Error) -> PyErr {
     }
 }
 
-/// Copy an index array; a negative index becomes huge and fails validation.
+/// Copy an index array; an index out of range becomes huge and fails validation.
 fn indices(a: PyReadonlyArray1<i64>) -> PyResult<Vec<usize>> {
-    Ok(a.as_slice()?.iter().map(|&i| i as usize).collect())
+    Ok(a.as_slice()?.iter().map(|&i| usize::try_from(i).unwrap_or(usize::MAX)).collect())
 }
 
 enum Lu {
@@ -34,7 +34,7 @@ macro_rules! each {
     };
 }
 
-#[pyclass(frozen, module = "frontlu._core")]
+#[pyclass(frozen, module = "fast_spsolve._core")]
 struct Factorization(Lu);
 
 type PyCsc<'py> = (Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<i64>>, Bound<'py, PyAny>);

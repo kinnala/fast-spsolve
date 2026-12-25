@@ -1,12 +1,17 @@
-# frontlu
+# fast-spsolve
 
-A sparse LU solver without BLAS or LAPACK, written in Rust, with a Python
-interface that replaces `spsolve`, `splu` and `factorized` of
-`scipy.sparse.linalg`:
+A sparse LU solver for Python and Rust. Its goals:
+
+* **Replace** `spsolve`, `splu` and `factorized` of `scipy.sparse.linalg`:
+  same arguments, same results.
+* **Be faster** than SciPy: 2 to 14 times on the [2D and 3D problems
+  below](#performance).
+* **Compile to WebAssembly**: it needs no BLAS, LAPACK or Fortran, and runs in
+  the browser with [Pyodide](https://pyodide.org).
 
 ```diff
 -from scipy.sparse.linalg import spsolve, splu, factorized
-+from frontlu import spsolve, splu, factorized
++from fast_spsolve import spsolve, splu, factorized
 ```
 
 The factorization is multifrontal and supernodal, with threshold pivoting and
@@ -17,8 +22,8 @@ number of threads. The solver was extracted from
 
 ## Installation
 
-From a checkout, with a [Rust toolchain](https://rustup.rs) (1.89 or later) and a C compiler
-(for METIS):
+From a checkout, with a [Rust toolchain](https://rustup.rs) (1.89 or later) and
+a C compiler (for METIS):
 
 ```
 pip install .
@@ -31,7 +36,7 @@ Python 3.10 or later, NumPy and SciPy are required.
 ```python
 import numpy as np
 from scipy.sparse import csc_array
-from frontlu import splu, spsolve
+from fast_spsolve import splu, spsolve
 
 A = csc_array([[4., 1., 0.], [1., 5., 2.], [0., 2., 6.]])
 b = np.array([5., 8., 8.])
@@ -46,7 +51,7 @@ lu2 = lu.refactorize(2 * A)  # other values, same pattern: reuses the analysis
 lu.info                      # ordering, delayed pivots, row matching
 ```
 
-`frontlu.set_num_threads(n)` or the environment variable `RAYON_NUM_THREADS`
+`fast_spsolve.set_num_threads(n)` or the environment variable `RAYON_NUM_THREADS`
 limits the number of threads.
 
 ### Differences from SciPy
@@ -67,10 +72,16 @@ Arguments, types, warnings and exceptions follow SciPy. These things differ:
 * `splu` returns a `SparseLU` object, not a `SuperLU` instance.
 * `spilu` and `spsolve_triangular` are not included.
 
+## WebAssembly
+
+`scripts/build_wasm.sh` builds a wheel for Pyodide in `dist-wasm/`, and
+`scripts/test_wasm.mjs` runs the Python tests in Pyodide under Node.js. This
+version is single-threaded.
+
 ## Rust
 
 ```rust
-use frontlu::{Options, SparseLu, Trans};
+use fast_spsolve::{Options, SparseLu, Trans};
 
 // column-compressed: [[4, 1, 0], [1, 5, 2], [0, 2, 6]]
 let colptr = [0, 2, 5, 7];
@@ -85,15 +96,16 @@ let x = lu.solve(&[5.0, 8.0, 8.0], Trans::No)?;
 
 ## Performance
 
-`python benchmarks/compare.py`: seconds for `splu`, on 2 cores of an x86-64
-virtual machine with SciPy 1.18.
+`python benchmarks/compare.py`: seconds for `splu` and SciPy 1.18's `splu`, on
+2 cores of an x86-64 virtual machine, and in Pyodide 314 under Node.js on the
+same machine (WebAssembly, one thread).
 
-| Convection-diffusion matrix | n | frontlu | SciPy (SuperLU) |
-|---|---|---|---|
-| 2D | 90 000 | 0.19 | 0.47 |
-| 3D | 15 625 | 0.10 | 1.53 |
-| 2D, complex | 40 000 | 0.13 | 0.26 |
-| 2D, rows shuffled | 40 000 | 0.09 | 0.21 |
+| Convection-diffusion matrix | n | native | SciPy | wasm | SciPy, wasm |
+|---|---|---|---|---|---|
+| 2D | 90 000 | **0.21** | 0.60 | **0.44** | 1.07 |
+| 3D | 15 625 | **0.10** | 1.49 | **0.37** | 3.97 |
+| 2D, complex | 40 000 | **0.12** | 0.26 | **0.26** | 0.89 |
+| 2D, rows shuffled | 40 000 | **0.11** | 0.29 | **0.20** | 0.48 |
 
 Several right-hand sides are solved in blocks of up to 16, which is much faster
 than one by one: 16 of them take about 3 times as long as one, for the 3D
@@ -123,14 +135,15 @@ cargo test --release
 pip install maturin pytest && maturin develop --release && pytest
 ```
 
-`tests.yml` runs both on Linux, macOS and Windows for every push. `wheels.yml`
+`tests.yml` runs the Python tests on Linux, macOS, Windows and in Pyodide, and
+the Rust tests on Linux, for every push to `main`. `wheels.yml`
 builds wheels when started by hand or for a tag `v*`, and publishes nothing.
 
 ## License
 
 **No license has been chosen yet.** Most of the code comes from skfemx, which had
-no license at the time of extraction, so its authors have to choose one before
-others may use this package. Then add a `LICENSE` file, and `license` to
+no license at the time of extraction. One has to be chosen before others may use
+this package. Then add a `LICENSE` file, and `license` to
 `Cargo.toml` and `pyproject.toml`.
 
 Third-party code, with licenses in `LICENSES/`: `src/amd.rs` is a port of the AMD

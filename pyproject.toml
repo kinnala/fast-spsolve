@@ -3,26 +3,29 @@ requires = ["maturin>=1.9.4,<2"]
 build-backend = "maturin"
 
 [project]
-name = "frontlu"
+name = "fast-spsolve"
 dynamic = ["version"]
-description = "Multifrontal sparse LU without BLAS: a drop-in replacement for SciPy's spsolve, splu and factorized"
+description = "Faster drop-in replacement for scipy.sparse.linalg.spsolve, splu and factorized"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.23", "scipy>=1.8"]
 license-files = ["LICENSES/*"]
-keywords = ["sparse", "LU", "linear systems", "direct solver", "multifrontal"]
+keywords = ["scipy", "spsolve", "splu", "sparse", "LU", "linear systems", "direct solver", "multifrontal"]
 classifiers = [
     "Programming Language :: Rust",
     "Programming Language :: Python :: 3",
     "Topic :: Scientific/Engineering :: Mathematics",
 ]
 
+[project.urls]
+Repository = "https://github.com/kinnala/fast-spsolve"
+
 [project.optional-dependencies]
 test = ["pytest"]
 
 [tool.maturin]
 python-source = "python"
-module-name = "frontlu._core"
+module-name = "fast_spsolve._core"
 features = ["python"]
 
 [tool.pytest.ini_options]

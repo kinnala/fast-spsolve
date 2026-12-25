@@ -1,14 +1,15 @@
 [package]
-name = "frontlu"
+name = "fast-spsolve"
 version = "0.1.0"
 edition = "2021"
+repository = "https://github.com/kinnala/fast-spsolve"
 rust-version = "1.89"
-description = "Multifrontal sparse LU factorization without BLAS, for Rust and Python"
+description = "Fast sparse LU solver without BLAS; the engine of a faster drop-in replacement for scipy.sparse.linalg.spsolve"
 readme = "README.md"
 exclude = ["python/", "tests/*.py", "benchmarks/", ".github/"]
 
 [lib]
-name = "frontlu"
+name = "fast_spsolve"
 crate-type = ["cdylib", "rlib"]
 
 [features]

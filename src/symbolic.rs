@@ -353,7 +353,7 @@ const METIS_K: f64 = 3.75e4;
 /// Nested dissection with BFS level-structure separators on the compressed
 /// graph (vertex weights = merged dofs); small leaves kept in BFS order.
 fn nd_compressed(n0: usize, g: &Graph, members: &[Vec<usize>]) -> Vec<usize> {
-    let prof = std::env::var("FRONTLU_PROFILE").is_ok();
+    let prof = std::env::var("FAST_SPSOLVE_PROFILE").is_ok();
     let t = std::time::Instant::now();
     let g0n = n0;
     let wt: Vec<usize> = members.iter().map(|m| m.len()).collect();
@@ -623,7 +623,7 @@ impl Symbolic {
     /// Analysis of the pattern of A + A^T, given the compressed pattern of A
     /// (columns or rows; sorted indices).
     pub fn analyze(n: usize, colptr: &[usize], rowidx: &[usize], ordering: Ordering) -> Symbolic {
-        let prof = std::env::var("FRONTLU_PROFILE").is_ok();
+        let prof = std::env::var("FAST_SPSOLVE_PROFILE").is_ok();
         let t0 = std::time::Instant::now();
         let tick = |what: &str| if prof { eprintln!("  {what}: {:.1} ms", t0.elapsed().as_secs_f64() * 1e3) };
         let g = Graph::from_csc(n, colptr, rowidx);

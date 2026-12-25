@@ -213,7 +213,7 @@ pub fn run<F: Fronts>(sym: &Symbolic, f: &F) -> Result<Vec<F::Out>, Error> {
                     total += sub[s];
                 }
             }
-            if std::env::var("FRONTLU_PROFILE").is_ok() {
+            if std::env::var("FAST_SPSOLVE_PROFILE").is_ok() {
                 let ntop = (0..ns).filter(|&s| sub[s] >= SUBTREE_MIN).count();
                 let wtop: f64 = (0..ns).filter(|&s| sub[s] >= SUBTREE_MIN).map(|s| front_work(sym, s)).sum();
                 let wpar: f64 = (0..ns).map(|s| front_work(sym, s)).filter(|&w| w >= FRONT_PAR_MIN).sum();

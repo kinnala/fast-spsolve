@@ -5,3 +5,6 @@ __pycache__/
 *.pyd
 .pytest_cache/
 .venv/
+.wasm/
+dist-wasm/
+node_modules/

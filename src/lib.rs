@@ -6,7 +6,7 @@
 //! its results are the same bit for bit for any number of threads.
 //!
 //! ```
-//! use frontlu::{Options, SparseLu, Trans};
+//! use fast_spsolve::{Options, SparseLu, Trans};
 //!
 //! // [ 4 1 0 ]
 //! // [ 1 5 2 ]   column-compressed
@@ -17,7 +17,7 @@
 //! let lu = SparseLu::new(3, &colptr, &rowidx, &values, Options::default())?;
 //! let x = lu.solve(&[5.0, 8.0, 8.0], Trans::No)?;
 //! assert!(x.iter().all(|x| (x - 1.0).abs() < 1e-15));
-//! # Ok::<(), frontlu::Error>(())
+//! # Ok::<(), fast_spsolve::Error>(())
 //! ```
 
 #![allow(clippy::too_many_arguments, clippy::needless_range_loop, clippy::type_complexity)]

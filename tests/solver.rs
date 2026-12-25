@@ -1,6 +1,6 @@
 //! The public Rust API on small and medium systems.
 
-use frontlu::{Complex64, Error, Options, Ordering, Scalar, SparseLu, Trans};
+use fast_spsolve::{Complex64, Error, Options, Ordering, Scalar, SparseLu, Trans};
 
 struct Csc<T> {
     n: usize,

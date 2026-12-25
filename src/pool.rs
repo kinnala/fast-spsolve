@@ -1,6 +1,6 @@
 //! The thread pool of the factorizations.
 //!
-//! frontlu runs on its own rayon pool rather than on the global one, for two
+//! fast-spsolve runs on its own rayon pool rather than on the global one, for two
 //! reasons: the number of threads can be changed at runtime, and the pool can
 //! be replaced after a `fork` (Python's `multiprocessing` on Linux), where the
 //! worker threads of the parent do not exist and a job would wait forever.
@@ -36,7 +36,7 @@ mod imp {
         }
         let new = rayon::ThreadPoolBuilder::new()
             .num_threads(wanted)
-            .thread_name(|i| format!("frontlu-{i}"))
+            .thread_name(|i| format!("fast_spsolve-{i}"))
             .build()
             .ok()?;
         let new = Arc::new(new);
@@ -79,7 +79,7 @@ mod imp {
     }
 }
 
-/// Run `f` on frontlu's pool if the problem is `large`, else (or if the caller
+/// Run `f` on the pool of this crate if the problem is `large`, else (or if the caller
 /// is already inside a rayon pool) right here.
 pub(crate) use imp::run;
 /// Set the number of threads of later factorizations; 0 restores the default

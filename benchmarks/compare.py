@@ -1,4 +1,4 @@
-"""Factorization times of frontlu and SciPy's SuperLU on model problems.
+"""Factorization times of fast_spsolve and SciPy's SuperLU on model problems.
 
     python benchmarks/compare.py
 """
@@ -9,7 +9,7 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.sparse.linalg import splu
 
-import frontlu
+import fast_spsolve
 
 
 def convection_diffusion(k, dim):
@@ -40,11 +40,11 @@ CASES = {
     "2D, 200 x 200, rows shuffled": shuffled(convection_diffusion(200, 2)),
 }
 
-print(f"{'matrix':30s} {'n':>7s} {'frontlu':>9s} {'SuperLU':>9s} {'residuals':>17s}")
+print(f"{'matrix':30s} {'n':>7s} {'fast_spsolve':>9s} {'SuperLU':>9s} {'residuals':>17s}")
 for name, A in CASES.items():
     b = np.ones(A.shape[0], A.dtype)
     row = []
-    for f in (frontlu.splu, splu):
+    for f in (fast_spsolve.splu, splu):
         seconds, lu = median_time(lambda: f(A))
         row.append((seconds, np.linalg.norm(A @ lu.solve(b) - b) / np.linalg.norm(b)))
     (t1, r1), (t2, r2) = row
