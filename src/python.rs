@@ -62,7 +62,7 @@ impl Factorization {
     #[new]
     fn new(
         py: Python<'_>, n: usize, indptr: PyReadonlyArray1<i64>, indices_: PyReadonlyArray1<i64>, data: &Bound<'_, PyAny>,
-        ordering: &str, diag_pivot_threshold: f64, refine: bool,
+        ordering: &str, diag_pivot_threshold: f64, refine: bool, equilibrate: bool,
     ) -> PyResult<Self> {
         let ordering = match ordering {
             "auto" => Ordering::Auto,
@@ -72,7 +72,7 @@ impl Factorization {
             "natural" => Ordering::Natural,
             o => return Err(PyValueError::new_err(format!("unknown ordering '{o}'"))),
         };
-        let opts = Options { ordering, diag_pivot_threshold, refine };
+        let opts = Options { ordering, diag_pivot_threshold, refine, equilibrate };
         let (p, i) = (indices(indptr)?, indices(indices_)?);
         if let Ok(x) = data.extract::<PyReadonlyArray1<f64>>() {
             let x = x.as_slice()?.to_vec();

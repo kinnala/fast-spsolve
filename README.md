@@ -65,6 +65,9 @@ Arguments, types, warnings and exceptions follow SciPy. These things differ:
   largest pivots. Solutions are corrected by iterative refinement (switched off
   by `options=dict(IterRefine='NOREFINE')`), but the product `L @ U` can be a few
   digits less accurate than SuperLU's. This shows mostly in single precision.
+* Pivots are chosen as if the rows and columns were scaled to entries of about
+  one (`options=dict(Equil=False)` switches this off). `L` and `U` are still
+  factors of the matrix as given.
 * `relax`, `panel_size`, `use_umfpack` and options that tune SuperLU are
   accepted and ignored.
 * All arithmetic is in double precision. For `float32` and `complex64`, only
@@ -125,10 +128,12 @@ very sparse, such as tridiagonal ones, SuperLU can be faster.
    rows are permuted to put large entries on the diagonal (`matching.rs`).
 2. The pattern of A + Aᵀ is ordered by approximate minimum degree or nested
    dissection (`amd.rs`, `symbolic.rs`), and the tree of supernodes is built.
-3. The fronts are factorized along the tree, in parallel (`tree.rs`, `lu.rs`),
+3. Factors for scaling the rows and columns are computed (`equilibrate.rs`).
+   They only affect the choice of pivots.
+4. The fronts are factorized along the tree, in parallel (`tree.rs`, `lu.rs`),
    with packed matrix products for AVX-512, AVX2, NEON or portable code
    (`kernels.rs`).
-4. Solves handle blocks of right-hand sides, with independent subtrees in
+5. Solves handle blocks of right-hand sides, with independent subtrees in
    parallel (`solve.rs`), followed by iterative refinement (`lib.rs`).
 
 ## Development

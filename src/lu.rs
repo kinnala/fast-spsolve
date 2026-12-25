@@ -246,6 +246,8 @@ unsafe fn lu_partial<T: Scalar>(
 struct Lu<'a, T> {
     pool: tree::BufPool<T>,
     diag_thresh: f64,
+    /// row and column factors: the fronts hold the scaled matrix
+    scaling: Option<&'a (Vec<f64>, Vec<f64>)>,
     sym: &'a Symbolic,
     colptr: &'a [usize],
     rowidx: &'a [usize],
@@ -323,17 +325,21 @@ impl<T: Scalar> Fronts for Lu<'_, T> {
             for j in f..l {
                 let v = sym.order[j];
                 let cj = cmap[j] * nf;
+                let scaled = |x: T, r: usize, c: usize| match self.scaling {
+                    Some((rs, cs)) => x.scale(rs[r] * cs[c]),
+                    None => x,
+                };
                 for p in self.colptr[v]..self.colptr[v + 1] {
                     let i = sym.pos[self.rowidx[p]];
                     if i >= j {
-                        front[cj + rmap[i]] += self.vals[p];
+                        front[cj + rmap[i]] += scaled(self.vals[p], self.rowidx[p], v);
                     }
                 }
                 let rj = rmap[j];
                 for p in self.rowptr[v]..self.rowptr[v + 1] {
                     let c = sym.pos[self.colidx[p]];
                     if c > j {
-                        front[cmap[c] * nf + rj] += self.rvals[p];
+                        front[cmap[c] * nf + rj] += scaled(self.rvals[p], v, self.colidx[p]);
                     }
                 }
             }
@@ -380,6 +386,24 @@ impl<T: Scalar> Fronts for Lu<'_, T> {
         for c in np..nf {
             upan[(c - np) * np..(c - np + 1) * np].copy_from_slice(&front[c * nf..c * nf + np]);
         }
+        if let Some((rs, cs)) = self.scaling {
+            // back to factors of the matrix itself: from R A C = L U follows
+            // A = (R^-1 L D) (D^-1 U C^-1), D: the row factors of the pivots
+            let r: Vec<f64> = rows.iter().map(|&i| rs[sym.order[i]]).collect();
+            let rinv: Vec<f64> = r.iter().map(|r| 1.0 / r).collect();
+            for (q, col) in lpan.chunks_exact_mut(nf).enumerate() {
+                let c = 1.0 / cs[sym.order[cols[q]]];
+                let (u, l) = col.split_at_mut(q + 1);
+                u.iter_mut().zip(&rinv).for_each(|(u, ri)| *u = u.scale(ri * c));
+                l.iter_mut().zip(&rinv[q + 1..]).for_each(|(l, ri)| *l = l.scale(ri * r[q]));
+            }
+            if np > 0 {
+                for (col, &j) in upan.chunks_exact_mut(np).zip(&cols[np..]) {
+                    let c = 1.0 / cs[sym.order[j]];
+                    col.iter_mut().zip(&rinv).for_each(|(u, ri)| *u = u.scale(ri * c));
+                }
+            }
+        }
         let mut up = None;
         if sym.sn_parent[s] != NONE && nf > np {
             let m = nf - np;
@@ -407,7 +431,9 @@ pub type Csc<T> = (Vec<usize>, Vec<usize>, Vec<T>);
 
 impl<T: Scalar> LuFactor<T> {
     /// LU with threshold partial pivoting (rows of A) of the matrix given by
-    /// its column-compressed and its row-compressed arrays.
+    /// its column-compressed and its row-compressed arrays. The pivots are
+    /// chosen for the matrix multiplied by the factors in `scaling` (powers of
+    /// two), but the result is a factorization of the matrix as given.
     #[allow(clippy::too_many_arguments)]
     pub fn factor(
         sym: Arc<Symbolic>,
@@ -418,9 +444,10 @@ impl<T: Scalar> LuFactor<T> {
         colidx: &[usize],
         rvals: &[T],
         diag_thresh: f64,
+        scaling: Option<&(Vec<f64>, Vec<f64>)>,
     ) -> Result<LuFactor<T>, Error> {
         let par = tree::par_alloc();
-        let lu = Lu { pool: tree::BufPool::new(par), diag_thresh, sym: &sym, colptr, rowidx, vals, rowptr, colidx, rvals };
+        let lu = Lu { pool: tree::BufPool::new(par), diag_thresh, scaling, sym: &sym, colptr, rowidx, vals, rowptr, colidx, rvals };
         let outs = tree::run(&sym, &lu)?;
         let delayed = outs.iter().map(|o| o.1).sum();
         let fronts: Vec<Front<T>> = outs.into_iter().map(|o| o.0).collect();

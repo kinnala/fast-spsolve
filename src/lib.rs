@@ -25,6 +25,7 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 mod amd;
+mod equilibrate;
 mod error;
 mod kernels;
 mod lu;
@@ -80,11 +81,14 @@ pub struct Options {
     /// Improve every solution by iterative refinement until the residual is at
     /// rounding level (usually no or one step).
     pub refine: bool,
+    /// Choose the pivots as if the rows and columns were scaled to entries of
+    /// about one. The factors are those of the matrix as given either way.
+    pub equilibrate: bool,
 }
 
 impl Default for Options {
     fn default() -> Options {
-        Options { ordering: Ordering::Auto, diag_pivot_threshold: lu::THRESHOLD, refine: true }
+        Options { ordering: Ordering::Auto, diag_pivot_threshold: lu::THRESHOLD, refine: true, equilibrate: true }
     }
 }
 
@@ -173,7 +177,10 @@ impl<T: Scalar> SparseLu<T> {
         n: usize, opts: Options, row_perm: Option<Arc<Vec<usize>>>, sym: Arc<Symbolic>,
         ptr: Arc<Vec<usize>>, idx: Arc<Vec<usize>>, vals: Vec<T>, csr: &Csc<T>,
     ) -> Result<Self, Error> {
-        let factor = |thresh: f64| LuFactor::factor(sym.clone(), &ptr, &idx, &vals, &csr.0, &csr.1, &csr.2, thresh);
+        let scaling = if opts.equilibrate { equilibrate::scaling(n, &ptr, &idx, &vals) } else { None };
+        let factor = |thresh: f64| {
+            LuFactor::factor(sym.clone(), &ptr, &idx, &vals, &csr.0, &csr.1, &csr.2, thresh, scaling.as_ref())
+        };
         let lu = match factor(opts.diag_pivot_threshold) {
             // small pivots accepted for the sake of sparsity may have let a
             // later one underflow: take the largest before giving up

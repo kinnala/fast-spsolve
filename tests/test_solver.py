@@ -194,3 +194,37 @@ def test_automatic_ordering():
     """AMD where it is good enough; nested dissection or METIS in 3D."""
     assert fast_spsolve.splu(sp.csc_array(grid(110))).info["ordering"] == "amd"
     assert fast_spsolve.splu(sp.csc_array(grid(24, 3))).info["ordering"] != "amd"
+
+
+@pytest.mark.parametrize("dtype", [float, complex])
+@pytest.mark.parametrize("shuffled", [False, True])
+def test_equilibration(dtype, shuffled):
+    """Small constraint entries, as for the pressure on a fine mesh."""
+    A = saddle_point(12).tocsr()
+    n = A.shape[0]
+    d = np.where(np.arange(n) < 12**3, 1.0, 1e-4)
+    A = sp.csr_matrix(sp.diags(d) @ A @ sp.diags(d)).astype(dtype)
+    if shuffled:
+        A = A[np.random.default_rng(0).permutation(n)]
+    A = sp.csc_array(A)
+    lu, off = fast_spsolve.splu(A), fast_spsolve.splu(A, options=dict(Equil=False))
+    assert lu.info["delayed_pivots"] < off.info["delayed_pivots"] or shuffled
+    for f in (lu, off):
+        # factors of A itself, not of the scaled matrix
+        Pr = sp.csc_array((np.ones(n), (f.perm_r, np.arange(n))))
+        Pc = sp.csc_array((np.ones(n), (np.arange(n), f.perm_c)))
+        error = abs(Pr @ A @ Pc - f.L @ f.U).max()
+        assert error < (1e-8 if shuffled else 1e-10)
+        np.testing.assert_array_equal(f.L.diagonal(), 1)
+        for trans, M in (("N", A), ("T", A.T)):
+            b = M @ np.ones(n)
+            assert backward_error(M, f.solve(b.astype(dtype), trans), b) < 1e-11
+
+
+def test_scaling_by_powers_of_two_changes_nothing():
+    """The pivots do not depend on the units, so the solutions agree exactly."""
+    A = sp.csc_array(saddle_point(10))
+    n = A.shape[0]
+    b = np.random.default_rng(0).standard_normal(n)
+    x = fast_spsolve.splu(A * 2.0**40).solve(b * 2.0**40)
+    np.testing.assert_array_equal(x, fast_spsolve.splu(A).solve(b))

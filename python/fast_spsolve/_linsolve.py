@@ -24,7 +24,7 @@ _ORDERINGS = {
 
 # SuperLU options that tune or report on SuperLU itself
 _IGNORED_OPTIONS = {
-    "Equil", "PanelSize", "Relax", "SymmetricMode", "PivotGrowth",
+    "PanelSize", "Relax", "SymmetricMode", "PivotGrowth",
     "ConditionNumber", "PrintStat", "ReplaceTinyPivot", "RowPerm",
 }
 
@@ -230,6 +230,7 @@ def _settings(permc_spec, diag_pivot_thresh, options):
     permc_spec = options.pop("ColPerm", permc_spec)
     diag_pivot_thresh = options.pop("DiagPivotThresh", diag_pivot_thresh)
     refine = options.pop("IterRefine", None)
+    equil = options.pop("Equil", None)
     for key in options:
         if key not in _IGNORED_OPTIONS:
             raise TypeError(f"unknown option {key!r}")
@@ -238,12 +239,14 @@ def _settings(permc_spec, diag_pivot_thresh, options):
         ordering = _ORDERINGS.get(str(permc_spec).upper())
         if ordering is None:
             raise ValueError(f"invalid column permutation {permc_spec!r}, use one of {', '.join(_ORDERINGS)}")
-    # as in SuperLU, 'NO...' and False switch refinement off
-    refine = refine is None or (refine is not False and str(refine).upper() not in ("NO", "NOREFINE"))
-    return ordering, 0.01 if diag_pivot_thresh is None else float(diag_pivot_thresh), refine
+
+    def enabled(value):  # as in SuperLU, 'NO...' and False switch an option off
+        return value is None or (bool(value) and str(value).upper() not in ("NO", "NOREFINE"))
+
+    return ordering, 0.01 if diag_pivot_thresh is None else float(diag_pivot_thresh), enabled(refine), enabled(equil)
 
 
-def _factorize(A, settings=("auto", 0.01, True)):
+def _factorize(A, settings=("auto", 0.01, True, True)):
     return SparseLU(_core.Factorization(A.shape[0], *_core_arrays(A), *settings), A.shape, A.dtype)
 
 
@@ -270,7 +273,8 @@ def splu(A, permc_spec=None, diag_pivot_thresh=None, relax=None, panel_size=None
     options : dict, optional
         SuperLU options. ``ColPerm`` and ``DiagPivotThresh`` override the
         arguments above; ``IterRefine='NOREFINE'`` switches off the iterative
-        refinement of the solutions; options that tune SuperLU are ignored.
+        refinement of the solutions; ``Equil=False`` switches off the scaling
+        that is applied when choosing pivots; options that tune SuperLU are ignored.
 
     Returns
     -------
