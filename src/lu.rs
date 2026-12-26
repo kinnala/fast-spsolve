@@ -5,6 +5,7 @@
 
 use crate::error::Error;
 use crate::kernels::{simd, Work};
+use crate::ldlt::Ldlt;
 use crate::scalar::Scalar;
 use crate::symbolic::{Symbolic, NONE};
 use crate::tree::{self, Fronts};
@@ -16,7 +17,7 @@ thread_local! {
     /// borrowed only while a front is assembled, never across a call that may
     /// run other rayon jobs. Entries are written before they are read, so stale
     /// values from earlier fronts are harmless.
-    static MAPS: RefCell<(Vec<usize>, Vec<usize>)> = const { RefCell::new((Vec::new(), Vec::new())) };
+    pub(crate) static MAPS: RefCell<(Vec<usize>, Vec<usize>)> = const { RefCell::new((Vec::new(), Vec::new())) };
 }
 
 /// Relative pivot threshold: |pivot| >= THRESHOLD * max |column entry|, or the
@@ -33,6 +34,9 @@ pub(crate) struct Front<T> {
     pub l: Vec<T>,
     /// np x (nf - np), leading dimension np
     pub u: Vec<T>,
+    /// U is D L^T and not stored: `l` has D on its diagonal and zeros above,
+    /// `u` is empty, `rows` and `cols` are the same
+    pub symmetric: bool,
 }
 
 pub struct LuFactor<T> {
@@ -41,22 +45,25 @@ pub struct LuFactor<T> {
     /// how the solves are split
     pub(crate) plan: crate::solve::Plan,
     pub delayed: usize,
+    /// computed as L D L^T (a root front may still be an LU)
+    pub symmetric: bool,
 }
 
 /// What a front passes on to its parent.
-struct Contribution<T> {
-    rows: Vec<usize>,
-    cols: Vec<usize>,
-    ndel: usize,
+pub(crate) struct Contribution<T> {
+    pub rows: Vec<usize>,
+    /// empty if the matrix is symmetric
+    pub cols: Vec<usize>,
+    pub ndel: usize,
     /// column j is `m[at + j * ld..][..rows.len()]`
-    m: Vec<T>,
-    at: usize,
-    ld: usize,
+    pub m: Vec<T>,
+    pub at: usize,
+    pub ld: usize,
 }
 
 simd! {
     /// y -= a x
-    fn axpy(y: &mut [T], a: T, x: &[T]) {
+    pub(crate) fn axpy(y: &mut [T], a: T, x: &[T]) {
         let _ = K;
         for (y, &x) in y.iter_mut().zip(x) {
             *y = y.mul_sub::<FMA>(a, x);
@@ -66,7 +73,7 @@ simd! {
 
 simd! {
     /// The largest magnitude; NaN is ignored.
-    fn max_mag(x: &[T], out: &mut f64) {
+    pub(crate) fn max_mag(x: &[T], out: &mut f64) {
         let _ = (K, FMA);
         let (chunks, rest) = x.as_chunks::<8>();
         let mut m = [0.0f64; 8];
@@ -116,7 +123,7 @@ simd! {
 }
 
 /// Runs of consecutive target indices: (first source, first target, length).
-fn runs(target: &[usize]) -> Vec<(usize, usize, usize)> {
+pub(crate) fn runs(target: &[usize]) -> Vec<(usize, usize, usize)> {
     let mut out: Vec<(usize, usize, usize)> = vec![];
     for (i, &t) in target.iter().enumerate() {
         match out.last_mut() {
@@ -129,7 +136,7 @@ fn runs(target: &[usize]) -> Vec<(usize, usize, usize)> {
 
 /// Partial LU of the first `kf` (fully summed) columns of an nf x nf front.
 /// Returns the number of pivots; rows/cols are permuted alongside.
-unsafe fn lu_partial<T: Scalar>(
+pub(crate) unsafe fn lu_partial<T: Scalar>(
     f: *mut T,
     nf: usize,
     kf: usize,
@@ -312,9 +319,11 @@ impl<T: Scalar> Fronts for Lu<'_, T> {
         let locs: Vec<(Vec<usize>, Vec<usize>)> = MAPS.with(|mp| {
             let mut mp = mp.borrow_mut();
             let (rmap, cmap) = &mut *mp;
-            if rmap.len() < sym.n {
-                rmap.resize(sym.n, NONE);
-                cmap.resize(sym.n, NONE);
+            // separately: L D L^T uses only the first one
+            for map in [&mut *rmap, &mut *cmap] {
+                if map.len() < sym.n {
+                    map.resize(sym.n, NONE);
+                }
             }
             for (k, &r) in rows.iter().enumerate() {
                 rmap[r] = k;
@@ -422,7 +431,7 @@ impl<T: Scalar> Fronts for Lu<'_, T> {
             }
         }
         self.pool.give(front);
-        Ok(((Front { np, nf, rows, cols, l: lpan, u: upan }, ndel), up))
+        Ok(((Front { np, nf, rows, cols, l: lpan, u: upan, symmetric: false }, ndel), up))
     }
 }
 
@@ -434,6 +443,10 @@ impl<T: Scalar> LuFactor<T> {
     /// its column-compressed and its row-compressed arrays. The pivots are
     /// chosen for the matrix multiplied by the factors in `scaling` (powers of
     /// two), but the result is a factorization of the matrix as given.
+    ///
+    /// With `symmetric`, the symmetric part of the matrix is factorized with
+    /// diagonal pivots. The row and the column factors must then be the same.
+    /// `Error::Singular` can also mean that this is not possible.
     #[allow(clippy::too_many_arguments)]
     pub fn factor(
         sym: Arc<Symbolic>,
@@ -445,17 +458,39 @@ impl<T: Scalar> LuFactor<T> {
         rvals: &[T],
         diag_thresh: f64,
         scaling: Option<&(Vec<f64>, Vec<f64>)>,
+        symmetric: bool,
     ) -> Result<LuFactor<T>, Error> {
         let par = tree::par_alloc();
+        if symmetric {
+            let ldlt = Ldlt {
+                pool: tree::BufPool::new(par),
+                diag_thresh,
+                scaling: scaling.map(|s| &s.0[..]),
+                sym: &sym,
+                colptr,
+                rowidx,
+                vals,
+                rowptr,
+                colidx,
+                rvals,
+                delayed: Default::default(),
+            };
+            let outs = tree::run(&sym, &ldlt)?;
+            return Ok(Self::collect(sym, outs, true));
+        }
         let lu = Lu { pool: tree::BufPool::new(par), diag_thresh, scaling, sym: &sym, colptr, rowidx, vals, rowptr, colidx, rvals };
         let outs = tree::run(&sym, &lu)?;
+        Ok(Self::collect(sym, outs, false))
+    }
+
+    fn collect(sym: Arc<Symbolic>, outs: Vec<(Front<T>, usize)>, symmetric: bool) -> LuFactor<T> {
         let delayed = outs.iter().map(|o| o.1).sum();
         let fronts: Vec<Front<T>> = outs.into_iter().map(|o| o.0).collect();
         let plan = crate::solve::Plan::new(&sym, &fronts);
-        Ok(LuFactor { sym, fronts, plan, delayed })
+        LuFactor { sym, fronts, plan, delayed, symmetric }
     }
 
-    /// Entries stored in the factors, zeros in the dense blocks included.
+    /// Entries of L and U, zeros in the dense blocks included.
     pub fn nnz(&self) -> usize {
         self.fronts.iter().map(|f| f.np * f.nf + f.np * (f.nf - f.np)).sum()
     }
@@ -518,7 +553,9 @@ impl<T: Scalar> LuFactor<T> {
                     push(&mut l, k, pr[order[fr.rows[i]]], fr.l[q * nf + i]);
                 }
                 for c in q..nf {
-                    let v = if c < np { fr.l[c * nf + q] } else { fr.u[(c - np) * np + q] };
+                    let v = if fr.symmetric {
+                        if c == q { fr.l[q * nf + q] } else { fr.l[q * nf + c] * fr.l[q * nf + q] }
+                    } else if c < np { fr.l[c * nf + q] } else { fr.u[(c - np) * np + q] };
                     push(&mut u, k, pc[order[fr.cols[c]]], v);
                 }
             }

@@ -228,3 +228,137 @@ def test_scaling_by_powers_of_two_changes_nothing():
     b = np.random.default_rng(0).standard_normal(n)
     x = fast_spsolve.splu(A * 2.0**40).solve(b * 2.0**40)
     np.testing.assert_array_equal(x, fast_spsolve.splu(A).solve(b))
+
+
+def symmetric_problem(name):
+    """Definite, saddle-point or complex symmetric; with badly scaled rows."""
+    rng = np.random.default_rng(5)
+    A = grid(14, 3)
+    A = sp.csc_array(A + A.T)
+    if name == "saddle point":
+        B = sp.random(500, A.shape[0], density=0.003, random_state=rng) + sp.eye(500, A.shape[0])
+        A = sp.csc_array(sp.bmat([[A, B.T], [B, None]]))
+    elif name == "complex":
+        A = sp.csc_array(A - (3.1 + 0.4j) * sp.eye(A.shape[0]))
+    elif name == "indefinite":  # several diagonal entries are unsuitable
+        d = np.zeros(A.shape[0])
+        d[rng.choice(len(d), 15, replace=False)] = A.diagonal()[0]
+        A = sp.csc_array(A - sp.diags(d))
+    elif name == "badly scaled":
+        R = sp.diags(10.0 ** rng.uniform(-6, 6, A.shape[0]))
+        A = sp.csc_array(R @ A @ R)
+        A = sp.csc_array((A + A.T) / 2)
+    A.eliminate_zeros()
+    return A
+
+
+SYMMETRIC = ["definite", "saddle point", "complex", "indefinite", "badly scaled"]
+
+
+@pytest.mark.parametrize("equil", [False, True])
+@pytest.mark.parametrize("name", SYMMETRIC)
+def test_symmetric_matrices(name, equil):
+    A = symmetric_problem(name)
+    n = A.shape[0]
+    if name == "badly scaled" and not equil:
+        check(A)  # hardly any diagonal entries are acceptable
+        return
+    ldlt = fast_spsolve.splu(A, options=dict(Equil=equil))
+    lu = fast_spsolve.splu(A, options=dict(Equil=equil, SymmetricMode=False))
+    assert ldlt.info["method"] == "LDLT" and lu.info["method"] == "LU"
+    b = np.random.default_rng(1).standard_normal((n, 11)) * abs(A).max(axis=1).toarray().reshape(-1, 1)
+    if A.dtype == complex:
+        b = b * (1 - 0.5j)
+    for trans, op in (("N", A), ("T", A.T), ("H", A.conj().T)):
+        for f in (ldlt, lu):
+            assert backward_error(op, f.solve(b, trans), b) < 1e-11
+            assert backward_error(op, f.solve(b[:, 0], trans), b[:, 0]) < 1e-11
+    # the factors: Pr A Pc = L U
+    P = sp.csc_array((np.ones(n), (ldlt.perm_r, np.arange(n))), shape=(n, n))
+    Q = sp.csc_array((np.ones(n), (np.arange(n), ldlt.perm_c)), shape=(n, n))
+    error = abs(P @ A @ Q - ldlt.L @ ldlt.U)
+    size = abs(ldlt.L) @ abs(ldlt.U)
+    assert (error - 1e-12 * size).max() <= 0
+    assert abs(ldlt.L.diagonal() - 1).max() == 0
+    assert sp.triu(ldlt.L, 1).nnz == 0 and sp.tril(ldlt.U, -1).nnz == 0
+
+
+def test_when_a_matrix_counts_as_symmetric():
+    A = symmetric_problem("definite")
+
+    def method(A, **kwargs):
+        return fast_spsolve.splu(sp.csc_array(A), **kwargs).info["method"]
+
+    noise = sp.triu(A, 1).tocsc()
+    noise.data = noise.data * np.random.default_rng(0).uniform(-1, 1, noise.nnz)
+    assert method(A + 1e-15 * noise) == "LDLT"  # rounding errors
+    assert method(A + 1e-10 * noise) == "LU"
+    assert method((A + 1e-7 * noise).astype(np.float32)) == "LDLT"
+    assert method(A, diag_pivot_thresh=1.0) == "LU"
+    assert method(A, options=dict(SymmetricMode=True)) == "LDLT"
+    # an entry that is missing on one side
+    tiny = sp.csc_array(([1e-18], ([0], [700])), shape=A.shape)
+    assert method(A + tiny) == "LDLT" and method(A + 1e10 * tiny) == "LU"
+    # Hermitian is not symmetric
+    skew = sp.triu(A, 1) - sp.tril(A, -1)
+    assert method(A + 0.1j * skew) == "LU"
+
+
+def test_symmetric_but_unsuitable():
+    """Without acceptable diagonal entries, LU takes over; zeros stay singular."""
+    n = 3000
+    E = sp.random(n, n, density=1e-3, random_state=0)
+    A = sp.csc_array(1e-9 * sp.eye(n) + E + E.T + 5 * (sp.eye(n, k=n // 2) + sp.eye(n, k=-(n // 2))))
+    assert check(A).info["method"] == "LU"
+    check(sp.csc_array([[0.0, 1.0], [1.0, 0.0]]))
+    with pytest.raises(RuntimeError, match="singular"):
+        fast_spsolve.splu(sp.csc_array(np.ones((5, 5))))
+
+
+def test_refactorize_checks_the_symmetry_again():
+    A = symmetric_problem("saddle point")
+    b = np.ones(A.shape[0])
+    B = A.copy()
+    B.data = B.data * np.random.default_rng(0).uniform(0.9, 1.1, B.nnz)
+    lu = fast_spsolve.splu(A)
+    for M, method in ((B, "LU"), (2 * A, "LDLT"), (B, "LU")):
+        lu = lu.refactorize(M)
+        assert lu.info["method"] == method
+        assert backward_error(M, lu.solve(b), b) < 1e-11
+
+
+@pytest.mark.parametrize("name", SYMMETRIC)
+def test_symmetric_same_result_for_any_number_of_threads(threads, name):
+    A = symmetric_problem(name)
+    b = np.random.default_rng(0).standard_normal((A.shape[0], 3))
+    results = []
+    for k in (1, 2, 5):
+        fast_spsolve.set_num_threads(k)
+        lu = fast_spsolve.splu(A)
+        results.append((lu.solve(b), lu.L.data, lu.U.data))
+    for other in results[1:]:
+        for x, y in zip(results[0], other):
+            np.testing.assert_array_equal(x, y)
+
+
+@pytest.mark.parametrize("dtype", [float, complex])
+@pytest.mark.parametrize("n", [2, 40, 150])
+def test_symmetric_front_finished_by_lu(n, dtype):
+    """Dense, with zeros on the diagonal, so that some pivots are left over."""
+    rng = np.random.default_rng(n)
+    A = rng.standard_normal((n, n)).astype(dtype)
+    if dtype is complex:
+        A += 1j * rng.standard_normal((n, n))
+    A = A + A.T
+    A[np.arange(n // 2, n), np.arange(n // 2, n)] = 0
+    A[n // 2 :, n // 2 :] *= 1e-5
+    D = np.diag(10.0 ** rng.uniform(-3, 3, n))
+    A = D @ A @ D
+    A = (A + A.T) / 2
+    lu = check(A)
+    assert lu.info["method"] == "LDLT"
+    product = lu.L @ lu.U
+    size = (abs(lu.L) @ abs(lu.U)).toarray()
+    P = np.empty_like(A)
+    P[np.ix_(lu.perm_r, lu.perm_c)] = A
+    assert (abs(P - product.toarray()) <= 1e-12 * size).all()

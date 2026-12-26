@@ -8,7 +8,8 @@
 The times are the median wall-clock seconds to solve A x = b once: analysis,
 factorization and solution. All solvers compute an LU factorization, also of
 symmetric matrices, with their default settings and the same number of threads.
-(The optional rslab-auto may use LDL^T instead.) Every solver runs in a process
+(fast-auto and rslab-auto choose the method, such as LDL^T for symmetric
+matrices; include them with --solvers.) Every solver runs in a process
 of its own and is warmed up by one solve that is not counted.
 """
 
@@ -224,7 +225,17 @@ def markov_chain(scale):
 # -------------------------------------------------------------------- solvers
 
 
-def fast_spsolve(A, threads):
+def fast_lu(A, threads):
+    """LU, also for symmetric matrices."""
+    import fast_spsolve
+
+    fast_spsolve.set_num_threads(threads)
+    lu = {"SymmetricMode": False}
+    return lambda b: fast_spsolve.splu(A, options=lu).solve(b)
+
+
+def fast_auto(A, threads):
+    """The default: LDL^T if the matrix is symmetric, else LU."""
     import fast_spsolve
 
     fast_spsolve.set_num_threads(threads)
@@ -276,9 +287,10 @@ def scipy(A, threads):
 
 
 SOLVERS = {
-    "fast-spsolve": fast_spsolve,
+    "fast-spsolve": fast_lu,
     "rslab": rslab_lu,
     "PARDISO": pardiso,
+    "fast-auto": fast_auto,
     "rslab-auto": rslab_auto,
     "scipy": scipy,
 }

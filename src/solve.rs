@@ -517,6 +517,23 @@ impl<T: Scalar> Front<T> {
         for (w, &i) in w.iter_mut().zip(idx) {
             *w = y[i - lo];
         }
+        if self.symmetric {
+            // L (D (L^T x)) = b, so A and A^T are the same here
+            solve_lower(w, &self.l, nf);
+            if np < nf && np > 0 {
+                t.clear();
+                t.extend(idx[np..].iter().map(|&i| y[i - lo]));
+                multiply(t, w, &self.l[np..], nf, false);
+                for (t, &i) in t.iter().zip(&idx[np..]) {
+                    y[i - lo] = *t;
+                }
+            }
+            for (q, w) in w.iter_mut().enumerate() {
+                let d = self.l[q * nf + q];
+                *w = w.map(|v| v / d);
+            }
+            return;
+        }
         if transposed {
             solve_upper_transposed(w, &self.l, nf);
         } else {
@@ -551,13 +568,13 @@ impl<T: Scalar> Front<T> {
         if np < nf {
             t.clear();
             t.extend(idx[np..].iter().map(|&i| *x.add(i)));
-            if transposed {
+            if transposed || self.symmetric {
                 multiply(w, t, &self.l[np..], nf, true);
             } else {
                 multiply(w, t, &self.u, np, false);
             }
         }
-        if transposed {
+        if transposed || self.symmetric {
             solve_lower_transposed(w, &self.l, nf);
         } else {
             solve_upper(w, &self.l, nf);
