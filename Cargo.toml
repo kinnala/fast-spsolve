@@ -2,6 +2,7 @@
 name = "fast-spsolve"
 version = "0.1.0"
 edition = "2021"
+license = "BSD-3-Clause"
 repository = "https://github.com/kinnala/fast-spsolve"
 rust-version = "1.89"
 description = "Fast sparse LU solver without BLAS; the engine of a faster drop-in replacement for scipy.sparse.linalg.spsolve"

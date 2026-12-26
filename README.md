@@ -17,8 +17,8 @@ A sparse LU solver for Python and Rust. Its goals:
 The factorization is multifrontal and supernodal, with threshold pivoting and
 delayed pivots, so it also handles saddle-point systems with zero diagonal
 blocks. Symmetric matrices are detected and factorized as LDLᵀ, with about half
-the arithmetic and memory. The solver is multithreaded, and the results are bitwise identical for any
-number of threads. The solver was extracted from
+the arithmetic and memory. The solver is multithreaded, and the results are
+bitwise identical for any number of threads. It was extracted from
 [skfemx](https://github.com/kinnala/skfemx).
 
 ## Installation
@@ -160,11 +160,24 @@ builds wheels when started by hand or for a tag `v*`, and publishes nothing.
 
 ## License
 
-**No license has been chosen yet.** Most of the code comes from skfemx, which had
-no license at the time of extraction. One has to be chosen before others may use
-this package. Then add a `LICENSE` file, and `license` to
-`Cargo.toml` and `pyproject.toml`.
+fast-spsolve is distributed under the [BSD 3-Clause License](LICENSE).
 
-Third-party code, with licenses in `LICENSES/`: `src/amd.rs` is a port of the AMD
-module of faer (MIT), itself a port of SuiteSparse AMD (BSD-3-Clause). METIS and
-GKlib (Apache-2.0) are compiled in unless the `metis` feature is off.
+It contains code from other projects, under their own licenses:
+
+| Project | Used for | License |
+|---|---|---|
+| [SuiteSparse AMD](https://github.com/DrTimothyAldenDavis/SuiteSparse) (T. A. Davis, P. R. Amestoy, I. S. Duff) | minimum degree ordering; `src/amd.rs` is a port | [BSD-3-Clause](LICENSES/SuiteSparse-AMD-BSD-3-Clause.txt) |
+| [faer](https://codeberg.org/sarah-quinones/faer) (sarah quiñones el kazdadi) | its Rust version of AMD, from which `src/amd.rs` was ported | [MIT](LICENSES/faer-MIT.txt) |
+| [METIS](https://github.com/KarypisLab/METIS) (Regents of the University of Minnesota) | nested dissection ordering, compiled in | [Apache-2.0](LICENSES/METIS-LICENSE.txt) |
+| [GKlib](https://github.com/KarypisLab/GKlib) (Regents of the University of Minnesota) | support library of METIS, compiled in | [Apache-2.0](LICENSES/GKlib-LICENSE.txt) |
+| [GNU C Library](https://www.gnu.org/software/libc/) (Free Software Foundation) | sorting routine that GKlib adapted (`gk_mksort.h`), compiled in with METIS | [LGPL-2.1-or-later](LICENSES/LGPL-2.1.txt) |
+| Rust crates, among them [rayon](https://github.com/rayon-rs/rayon), [PyO3](https://github.com/PyO3/pyo3), [rust-numpy](https://github.com/PyO3/rust-numpy), [num-complex](https://github.com/rust-num/num-complex) and [metis-sys](https://github.com/LIHPC-Computational-Geometry/metis-rs) | threads, Python bindings, complex numbers, building METIS | MIT, Apache-2.0 or BSD-2-Clause, [listed here](LICENSES/rust-crates.txt) |
+
+The source code of METIS and GKlib is not in this repository, but comes with the
+crate metis-sys. To use a modified version, replace that crate and build the
+package from source. Without the Cargo feature `metis`, neither of them is
+compiled in, and nothing under the LGPL either.
+
+NumPy and SciPy (BSD-3-Clause) are required but not included. The benchmarks can
+use rslab, PARDISO (through pypardiso), and CHOLMOD (through scikit-sparse), if
+these are installed; no code of theirs is used or distributed here.
