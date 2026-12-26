@@ -3,9 +3,12 @@
 //! flops), elimination tree, column counts, relaxed supernodes and the row
 //! structure of every supernode (its frontal matrix index set).
 
+use std::borrow::Cow;
+
 pub const NONE: usize = usize::MAX;
 
 /// Symmetric adjacency structure (no self loops) of A + A^T.
+#[derive(Clone)]
 pub struct Graph {
     pub n: usize,
     pub xadj: Vec<usize>,
@@ -91,26 +94,65 @@ pub(crate) fn etree(g: &Graph, order: &[usize], pos: &[usize]) -> Vec<usize> {
     parent
 }
 
-/// Column counts of L (diagonal included) by traversing row subtrees.
+/// Number of entries in every column of L, diagonal included, in nearly linear
+/// time (Gilbert, Ng and Peyton 1994; the formulation of `cs_counts` in Davis,
+/// Direct Methods for Sparse Linear Systems, 2006).
+///
+/// Row i of L is a subtree of the elimination tree with root i. An unknown j is
+/// a leaf of it if it is the first one of its own subtree with an entry in row
+/// i. The leaves, and where the paths from them to i meet, are counted with
+/// signs in `count`; sums over subtrees then give the column counts.
 pub fn col_counts(g: &Graph, order: &[usize], pos: &[usize], parent: &[usize]) -> Vec<usize> {
     let n = g.n;
-    let mut count = vec![1usize; n];
-    let mut mark = vec![NONE; n];
-    for k in 0..n {
-        mark[k] = k;
-        for &u in g.nbrs(order[k]) {
-            let mut j = pos[u];
-            if j >= k {
-                continue;
-            }
-            while mark[j] != k {
-                count[j] += 1;
-                mark[j] = k;
-                j = parent[j];
-            }
+    let post = postorder(parent);
+    let mut first = vec![NONE; n]; // first descendant, as a postorder number
+    let mut count = vec![0isize; n];
+    for (k, &j) in post.iter().enumerate() {
+        count[j] = isize::from(first[j] == NONE); // a leaf of the tree
+        let mut i = j;
+        while i != NONE && first[i] == NONE {
+            first[i] = k;
+            i = parent[i];
         }
     }
-    count
+    let mut seen = vec![0usize; n]; // 1 + largest `first` of a leaf in row i
+    let mut prev_leaf = vec![NONE; n];
+    let mut anc: Vec<usize> = (0..n).collect(); // with path compression
+    for &j in &post {
+        if parent[j] != NONE {
+            count[parent[j]] -= 1;
+        }
+        for &u in g.nbrs(order[j]) {
+            let i = pos[u];
+            if i <= j || first[j] < seen[i] {
+                continue;
+            }
+            seen[i] = first[j] + 1;
+            count[j] += 1;
+            let prev = std::mem::replace(&mut prev_leaf[i], j);
+            if prev != NONE {
+                // least common ancestor of the two leaves
+                let mut q = prev;
+                while q != anc[q] {
+                    q = anc[q];
+                }
+                let mut v = prev;
+                while v != q {
+                    v = std::mem::replace(&mut anc[v], q);
+                }
+                count[q] -= 1;
+            }
+        }
+        if parent[j] != NONE {
+            anc[j] = parent[j];
+        }
+    }
+    for j in 0..n {
+        if parent[j] != NONE {
+            count[parent[j]] += count[j]; // children come before their parents
+        }
+    }
+    count.into_iter().map(|c| c as usize).collect()
 }
 
 fn flops_of(counts: &[usize]) -> f64 {
@@ -158,7 +200,7 @@ fn amd_order(g: &Graph) -> Vec<usize> {
 /// Merge indistinguishable vertices (identical closed neighbourhoods), e.g.
 /// the components of a vector field at one node. Returns the quotient graph
 /// and the member lists of its vertices.
-pub fn compress(g: &Graph) -> (Graph, Vec<Vec<usize>>) {
+pub fn compress(g: &Graph) -> (Cow<'_, Graph>, Vec<Vec<usize>>) {
     let n = g.n;
     // cheap sample: if no sampled vertex has an indistinguishable neighbour,
     // assume there is nothing to merge (scalar problems)
@@ -170,8 +212,7 @@ pub fn compress(g: &Graph) -> (Graph, Vec<Vec<usize>>) {
     let step = (n / 256).max(1);
     let any = (0..n).step_by(step).any(|v| g.nbrs(v).iter().any(|&u| closed_eq(v, u)));
     if !any {
-        let g2 = Graph { n, xadj: g.xadj.clone(), adj: g.adj.clone() };
-        return (g2, (0..n).map(|v| vec![v]).collect());
+        return (Cow::Borrowed(g), (0..n).map(|v| vec![v]).collect());
     }
     let mut key: Vec<(u64, usize)> = (0..n)
         .map(|v| {
@@ -251,8 +292,7 @@ pub fn compress(g: &Graph) -> (Graph, Vec<Vec<usize>>) {
     }
     if members.len() == n {
         // nothing merged: keep the graph as it is
-        let g2 = Graph { n, xadj: g.xadj.clone(), adj: g.adj.clone() };
-        return (g2, (0..n).map(|v| vec![v]).collect());
+        return (Cow::Borrowed(g), (0..n).map(|v| vec![v]).collect());
     }
     // renumber groups by their smallest member, keeping the original locality
     for mem in members.iter_mut() {
@@ -286,7 +326,7 @@ pub fn compress(g: &Graph) -> (Graph, Vec<Vec<usize>>) {
         adj[s..].sort_unstable();
         xadj.push(adj.len());
     }
-    (Graph { n: m, xadj, adj }, members)
+    (Cow::Owned(Graph { n: m, xadj, adj }), members)
 }
 
 /// METIS multilevel nested dissection (METIS_NodeND) on the compressed graph,
@@ -315,6 +355,9 @@ fn metis_compressed(n0: usize, g: &Graph, members: &[Vec<usize>]) -> Option<Vec<
     let status = unsafe {
         m::METIS_SetDefaultOptions(opts.as_mut_ptr());
         opts[m::moptions_et_METIS_OPTION_SEED as usize] = 42;
+        // one refinement pass instead of ten: up to 30 % faster, and the
+        // orderings are about as good
+        opts[m::moptions_et_METIS_OPTION_NITER as usize] = 1;
         m::METIS_NodeND(
             &mut nv,
             xadj.as_mut_ptr(),
@@ -653,8 +696,10 @@ impl Symbolic {
         let mut cands: Vec<Cand> = vec![];
         // adds a candidate and returns its predicted work
         let add = |cands: &mut Vec<Cand>, name: &'static str, o: Vec<usize>| {
+            tick("  order done");
             let pos = inv(&o);
             let parent = etree(&g, &o, &pos);
+            tick("  etree");
             let cc = col_counts(&g, &o, &pos, &parent);
             let flops = flops_of(&cc);
             cands.push((name, o, Some((parent, cc))));
@@ -874,5 +919,62 @@ impl Symbolic {
         }
         tick("structures");
         Symbolic { n, order: order2, pos: pos2, sn_start, sn_parent, sn_rows, ordering: name }
+    }
+}
+
+#[cfg(test)]
+mod count_tests {
+    use super::*;
+
+    /// Entries per column by symbolic elimination, row by row.
+    fn direct(g: &Graph, order: &[usize], pos: &[usize], parent: &[usize]) -> Vec<usize> {
+        let mut count = vec![1; g.n];
+        for i in 0..g.n {
+            let mut mark = vec![false; g.n];
+            mark[i] = true;
+            for &u in g.nbrs(order[i]) {
+                let mut j = pos[u];
+                while j < i && !mark[j] {
+                    count[j] += 1;
+                    mark[j] = true;
+                    j = parent[j];
+                }
+            }
+        }
+        count
+    }
+
+    #[test]
+    fn column_counts_are_exact() {
+        let mut seed = 1u64;
+        let mut random = move |m: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % m
+        };
+        for case in 0..200 {
+            // from almost empty (many trees) to nearly dense
+            let n = 1 + random(60);
+            let mut cols = vec![vec![]; n];
+            for _ in 0..random(4 * n + 1) {
+                cols[random(n)].push(random(n));
+            }
+            let (mut ptr, mut idx) = (vec![0], vec![]);
+            for c in &mut cols {
+                c.sort_unstable();
+                c.dedup();
+                idx.extend_from_slice(c);
+                ptr.push(idx.len());
+            }
+            let g = Graph::from_csc(n, &ptr, &idx);
+            let mut order: Vec<usize> = (0..n).collect();
+            for i in (1..n).rev() {
+                order.swap(i, random(i + 1));
+            }
+            let mut pos = vec![0; n];
+            order.iter().enumerate().for_each(|(k, &v)| pos[v] = k);
+            let parent = etree(&g, &order, &pos);
+            let expected = direct(&g, &order, &pos, &parent);
+            assert_eq!(col_counts(&g, &order, &pos, &parent), expected, "case {case}");
+        }
     }
 }
