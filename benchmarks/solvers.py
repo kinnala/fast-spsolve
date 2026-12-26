@@ -8,9 +8,13 @@
 The times are the median wall-clock seconds to solve A x = b once: analysis,
 factorization and solution. All solvers compute an LU factorization, also of
 symmetric matrices, with their default settings and the same number of threads.
-(fast-auto and rslab-auto choose the method, such as LDL^T for symmetric
-matrices; include them with --solvers.) Every solver runs in a process
-of its own and is warmed up by one solve that is not counted.
+Every solver runs in a process of its own and is warmed up by one solve that is
+not counted.
+
+These can be added with --solvers: fast-auto and rslab-auto choose the method,
+such as LDL^T for symmetric matrices. cholmod is a Cholesky factorization, only
+for positive definite matrices (others are marked with -). It needs SuiteSparse,
+e.g. from Homebrew, and then: pip install scikit-sparse
 """
 
 import argparse
@@ -26,6 +30,10 @@ import numpy as np
 import scipy.sparse as sp
 
 PROBLEMS = {}
+
+
+class Unsuitable(Exception):
+    """The solver is not meant for this matrix."""
 
 
 def problem(title):
@@ -279,6 +287,29 @@ def pardiso(A, threads):
     return solve
 
 
+def cholmod(A, threads):
+    """Cholesky; the threads are those of its BLAS."""
+    from sksparse import cholmod
+
+    # it reads only one triangle, so it would not notice other matrices
+    if abs(A - A.conj().T).max() > 1e-12 * abs(A).max():
+        raise Unsuitable("not symmetric" if np.isrealobj(A) else "not Hermitian")
+    A = sp.csc_matrix(A)
+    A.sort_indices()
+
+    def solve(b):
+        try:
+            if not hasattr(cholmod, "CholeskyFactor"):  # scikit-sparse < 0.5
+                return cholmod.cholesky(A)(b)
+            factor = cholmod.CholeskyFactor(A)
+            factor.factorize(A)
+            return factor.solve(b)
+        except cholmod.CholmodNotPositiveDefiniteError:
+            raise Unsuitable("not positive definite") from None
+
+    return solve
+
+
 def scipy(A, threads):
     """SuperLU, single-threaded."""
     from scipy.sparse.linalg import spsolve
@@ -292,6 +323,7 @@ SOLVERS = {
     "PARDISO": pardiso,
     "fast-auto": fast_auto,
     "rslab-auto": rslab_auto,
+    "cholmod": cholmod,
     "scipy": scipy,
 }
 
@@ -307,10 +339,13 @@ def worker(solver, path, threads, repeat):
     b = A @ np.random.default_rng(0).standard_normal(A.shape[0])
     try:
         solve = SOLVERS[solver](A, threads)
+        solve(b)
     except (ImportError, OSError) as e:
         print("RESULT" + json.dumps({"missing": " ".join(str(e).split())}))
         return
-    solve(b)
+    except Unsuitable as e:
+        print("RESULT" + json.dumps({"unsuitable": str(e)}))
+        return
     times = []
     for _ in range(repeat):
         start = time.perf_counter()
@@ -321,10 +356,12 @@ def worker(solver, path, threads, repeat):
 
 def run(solver, path, args):
     """`worker` in a new process: its result, or {"failure": reason}, or
-    {"missing": reason} if the solver cannot be loaded."""
+    {"missing": reason} if the solver cannot be loaded, or
+    {"unsuitable": reason} if it is not meant for the matrix."""
     command = [sys.executable, os.path.abspath(__file__), "--worker", solver, path]
     command += ["--threads", str(args.threads), "--repeat", str(args.repeat)]
     threads = {f"{lib}_NUM_THREADS": str(args.threads) for lib in ("MKL", "OMP", "OPENBLAS", "RAYON")}
+    threads["VECLIB_MAXIMUM_THREADS"] = str(args.threads)  # Apple's Accelerate
     try:
         p = subprocess.run(command, env={**os.environ, **threads}, capture_output=True, text=True, timeout=args.timeout)
     except subprocess.TimeoutExpired:
@@ -351,6 +388,9 @@ def table(rows, solvers, limit):
         for solver, r in zip(solvers, results):
             if "missing" in r:
                 cells.append("n/a")
+                continue
+            if "unsuitable" in r:
+                cells.append("-")
                 continue
             if "failure" in r:
                 notes.append(f"{title}, {solver}: {r['failure']}")
