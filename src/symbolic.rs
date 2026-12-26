@@ -95,64 +95,68 @@ pub(crate) fn etree(g: &Graph, order: &[usize], pos: &[usize]) -> Vec<usize> {
 }
 
 /// Number of entries in every column of L, diagonal included, in nearly linear
-/// time (Gilbert, Ng and Peyton 1994; the formulation of `cs_counts` in Davis,
-/// Direct Methods for Sparse Linear Systems, 2006).
+/// time.
 ///
-/// Row i of L is a subtree of the elimination tree with root i. An unknown j is
-/// a leaf of it if it is the first one of its own subtree with an entry in row
-/// i. The leaves, and where the paths from them to i meet, are counted with
-/// signs in `count`; sums over subtrees then give the column counts.
+/// Row i of L is the union of the paths in the elimination tree from the
+/// entries of row i of A up to i. Number the unknowns in postorder and take the
+/// entries a < b < ... < i of the row. Add one at each of them, and subtract one
+/// where the paths from two consecutive ones meet, and one at the parent of i.
+/// Then the sum over the subtree of any j is one if j is on a path, and zero
+/// otherwise: the subtree holds consecutive entries of the row, and one meeting
+/// point less than entries. So the sums over all rows are the column counts.
+/// (Counting with such signs is due to Gilbert, Ng and Peyton, 1994.)
 pub fn col_counts(g: &Graph, order: &[usize], pos: &[usize], parent: &[usize]) -> Vec<usize> {
     let n = g.n;
     let post = postorder(parent);
-    let mut first = vec![NONE; n]; // first descendant, as a postorder number
-    let mut count = vec![0isize; n];
+    let mut number = vec![0; n]; // in postorder
     for (k, &j) in post.iter().enumerate() {
-        count[j] = isize::from(first[j] == NONE); // a leaf of the tree
-        let mut i = j;
-        while i != NONE && first[i] == NONE {
-            first[i] = k;
-            i = parent[i];
-        }
+        number[j] = k;
     }
-    let mut seen = vec![0usize; n]; // 1 + largest `first` of a leaf in row i
-    let mut prev_leaf = vec![NONE; n];
-    let mut anc: Vec<usize> = (0..n).collect(); // with path compression
-    for &j in &post {
-        if parent[j] != NONE {
-            count[parent[j]] -= 1;
-        }
-        for &u in g.nbrs(order[j]) {
-            let i = pos[u];
-            if i <= j || first[j] < seen[i] {
-                continue;
-            }
-            seen[i] = first[j] + 1;
-            count[j] += 1;
-            let prev = std::mem::replace(&mut prev_leaf[i], j);
-            if prev != NONE {
-                // least common ancestor of the two leaves
-                let mut q = prev;
-                while q != anc[q] {
-                    q = anc[q];
+    // From here on, all indices are postorder numbers. `up` starts as the parent
+    // and is moved to higher ancestors when nothing below them is asked for.
+    let mut up: Vec<usize> = post.iter().map(|&j| if parent[j] == NONE { NONE } else { number[parent[j]] }).collect();
+    let above = up.clone();
+    let mut sum = vec![0isize; n];
+    let mut last = vec![NONE; n]; // the previous entry of every row
+    for k in 0..n {
+        // The paths from a < k and from k meet at the lowest ancestor of a that
+        // is not below k. As k only grows, pointers may skip everything below.
+        let mut meet = |mut a: usize| {
+            while a < k {
+                let b = up[a];
+                if b < k {
+                    up[a] = up[b];
                 }
-                let mut v = prev;
-                while v != q {
-                    v = std::mem::replace(&mut anc[v], q);
+                a = b;
+            }
+            a
+        };
+        sum[k] += 1; // the diagonal entry, the last one of row k
+        if last[k] != NONE {
+            sum[meet(last[k])] -= 1;
+        }
+        if above[k] != NONE {
+            sum[above[k]] -= 1;
+        }
+        for &u in g.nbrs(order[post[k]]) {
+            let i = number[pos[u]];
+            if i > k {
+                sum[k] += 1;
+                if last[i] != NONE {
+                    sum[meet(last[i])] -= 1;
                 }
-                count[q] -= 1;
+                last[i] = k;
             }
         }
-        if parent[j] != NONE {
-            anc[j] = parent[j];
+    }
+    let mut counts = vec![0; n];
+    for k in 0..n {
+        counts[post[k]] = sum[k] as usize;
+        if above[k] != NONE {
+            sum[above[k]] += sum[k];
         }
     }
-    for j in 0..n {
-        if parent[j] != NONE {
-            count[parent[j]] += count[j]; // children come before their parents
-        }
-    }
-    count.into_iter().map(|c| c as usize).collect()
+    counts
 }
 
 fn flops_of(counts: &[usize]) -> f64 {
