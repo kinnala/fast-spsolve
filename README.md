@@ -16,7 +16,8 @@ A sparse LU solver for Python and Rust. Its goals:
 
 The factorization is multifrontal and supernodal, with threshold pivoting and
 delayed pivots, so it also handles saddle-point systems with zero diagonal
-blocks. It is multithreaded, and the results are bitwise identical for any
+blocks. Symmetric matrices are detected and factorized as LDLᵀ, with about half
+the arithmetic and memory. The solver is multithreaded, and the results are bitwise identical for any
 number of threads. The solver was extracted from
 [skfemx](https://github.com/kinnala/skfemx).
 
@@ -48,7 +49,7 @@ x = lu.solve(b)              # also (n, k) arrays, and trans='T' or 'H'
 lu.L, lu.U, lu.perm_r, lu.perm_c
 
 lu2 = lu.refactorize(2 * A)  # other values, same pattern: reuses the analysis
-lu.info                      # ordering, delayed pivots, row matching
+lu.info                      # LU or LDLᵀ, ordering, delayed pivots, row matching
 ```
 
 `fast_spsolve.set_num_threads(n)` or the environment variable `RAYON_NUM_THREADS`
@@ -65,6 +66,14 @@ Arguments, types, warnings and exceptions follow SciPy. These things differ:
   largest pivots. Solutions are corrected by iterative refinement (switched off
   by `options=dict(IterRefine='NOREFINE')`), but the product `L @ U` can be a few
   digits less accurate than SuperLU's. This shows mostly in single precision.
+* Pivots are chosen as if the rows and columns were scaled to entries of about
+  one (`options=dict(Equil=False)` switches this off). `L` and `U` are still
+  factors of the matrix as given.
+* Matrices that are symmetric up to rounding errors are factorized as LDLᵀ, also
+  complex symmetric ones (not Hermitian ones). `L` and `U` = `D @ L.T` are
+  available all the same. `options=dict(SymmetricMode=False)` or
+  `diag_pivot_thresh=1` selects LU, and `info["method"]` tells which one was
+  used.
 * `relax`, `panel_size`, `use_umfpack` and options that tune SuperLU are
   accepted and ignored.
 * All arithmetic is in double precision. For `float32` and `complex64`, only
@@ -108,7 +117,9 @@ same machine (WebAssembly, one thread).
 | 2D, rows shuffled | 40 000 | **0.11** | 0.29 | **0.20** | 0.48 |
 
 `benchmarks/solvers.py` compares with rslab and PARDISO on ten problems, eight of
-them from finite elements, and prints a Markdown table.
+them from finite elements, and prints a Markdown table. All solvers compute an
+LU factorization there; `--solvers fast-spsolve fast-auto rslab rslab-auto` adds
+the methods that fast-spsolve and rslab choose by themselves.
 
 Several right-hand sides are solved in blocks of up to 16, which is much faster
 than one by one: 16 of them take about 3 times as long as one, for the 3D
@@ -125,10 +136,15 @@ very sparse, such as tridiagonal ones, SuperLU can be faster.
    rows are permuted to put large entries on the diagonal (`matching.rs`).
 2. The pattern of A + Aᵀ is ordered by approximate minimum degree or nested
    dissection (`amd.rs`, `symbolic.rs`), and the tree of supernodes is built.
-3. The fronts are factorized along the tree, in parallel (`tree.rs`, `lu.rs`),
-   with packed matrix products for AVX-512, AVX2, NEON or portable code
-   (`kernels.rs`).
-4. Solves handle blocks of right-hand sides, with independent subtrees in
+3. Factors for scaling the rows and columns are computed (`equilibrate.rs`).
+   They only affect the choice of pivots.
+4. The fronts are factorized along the tree, in parallel (`tree.rs`, `lu.rs`).
+   If the matrix is symmetric, only lower triangles are computed, with pivots
+   from the diagonal. Those that are too small are passed on to the parent
+   front, and the last ones are eliminated by LU. If there are too many of them,
+   the whole matrix is factorized by LU (`ldlt.rs`). The matrix products are
+   packed and written for AVX-512, AVX2, NEON or portable code (`kernels.rs`).
+5. Solves handle blocks of right-hand sides, with independent subtrees in
    parallel (`solve.rs`), followed by iterative refinement (`lib.rs`).
 
 ## Development

@@ -24,7 +24,7 @@ _ORDERINGS = {
 
 # SuperLU options that tune or report on SuperLU itself
 _IGNORED_OPTIONS = {
-    "Equil", "PanelSize", "Relax", "SymmetricMode", "PivotGrowth",
+    "PanelSize", "Relax", "PivotGrowth",
     "ConditionNumber", "PrintStat", "ReplaceTinyPivot", "RowPerm",
 }
 
@@ -96,8 +96,8 @@ class SparseLU:
     shape : tuple of int
         Shape of the matrix.
     nnz : int
-        Number of entries stored for the factors, including zeros in their
-        dense blocks.
+        Number of entries of the factors, including zeros in their dense
+        blocks. For a symmetric matrix, only half of them are stored.
     perm_r, perm_c : ndarray of int
         Row ``i`` of the matrix is row ``perm_r[i]`` of ``L @ U``, column ``j``
         is column ``perm_c[j]``.
@@ -105,6 +105,8 @@ class SparseLU:
         The nonzeros of the factors; ``L`` has a unit diagonal. They are built
         when first accessed, and are not needed for :meth:`solve`.
     info : dict
+        ``method``: ``'LDLT'`` if the matrix is symmetric and was factorized as
+        such (then ``U`` is ``D @ L.T``), else ``'LU'``;
         ``ordering``: the fill-reducing ordering that was used;
         ``delayed_pivots``: how often a pivot was postponed for stability;
         ``row_matching``: whether the rows were permuted first because of a
@@ -189,6 +191,7 @@ class SparseLU:
     @property
     def info(self):
         return {
+            "method": "LDLT" if self._core.symmetric else "LU",
             "ordering": self._core.ordering,
             "delayed_pivots": self._core.delayed_pivots,
             "row_matching": self._core.row_matched,
@@ -230,6 +233,8 @@ def _settings(permc_spec, diag_pivot_thresh, options):
     permc_spec = options.pop("ColPerm", permc_spec)
     diag_pivot_thresh = options.pop("DiagPivotThresh", diag_pivot_thresh)
     refine = options.pop("IterRefine", None)
+    equil = options.pop("Equil", None)
+    symmetric = options.pop("SymmetricMode", None)
     for key in options:
         if key not in _IGNORED_OPTIONS:
             raise TypeError(f"unknown option {key!r}")
@@ -238,13 +243,19 @@ def _settings(permc_spec, diag_pivot_thresh, options):
         ordering = _ORDERINGS.get(str(permc_spec).upper())
         if ordering is None:
             raise ValueError(f"invalid column permutation {permc_spec!r}, use one of {', '.join(_ORDERINGS)}")
-    # as in SuperLU, 'NO...' and False switch refinement off
-    refine = refine is None or (refine is not False and str(refine).upper() not in ("NO", "NOREFINE"))
-    return ordering, 0.01 if diag_pivot_thresh is None else float(diag_pivot_thresh), refine
+
+    def enabled(value):  # as in SuperLU, 'NO...' and False switch an option off
+        return value is None or (bool(value) and str(value).upper() not in ("NO", "NOREFINE"))
+
+    threshold = 0.01 if diag_pivot_thresh is None else float(diag_pivot_thresh)
+    return ordering, threshold, enabled(refine), enabled(equil), enabled(symmetric)
 
 
-def _factorize(A, settings=("auto", 0.01, True)):
-    return SparseLU(_core.Factorization(A.shape[0], *_core_arrays(A), *settings), A.shape, A.dtype)
+def _factorize(A, settings=("auto", 0.01, True, True, True)):
+    # matrices count as symmetric if they are up to rounding in their own type
+    tolerance = 50 * float(np.finfo(A.dtype).eps) if settings[-1] else None
+    core = _core.Factorization(A.shape[0], *_core_arrays(A), *settings[:-1], tolerance)
+    return SparseLU(core, A.shape, A.dtype)
 
 
 def splu(A, permc_spec=None, diag_pivot_thresh=None, relax=None, panel_size=None, options=None):
@@ -270,7 +281,9 @@ def splu(A, permc_spec=None, diag_pivot_thresh=None, relax=None, panel_size=None
     options : dict, optional
         SuperLU options. ``ColPerm`` and ``DiagPivotThresh`` override the
         arguments above; ``IterRefine='NOREFINE'`` switches off the iterative
-        refinement of the solutions; options that tune SuperLU are ignored.
+        refinement of the solutions; ``Equil=False`` switches off the scaling
+        that is applied when choosing pivots; ``SymmetricMode=False`` uses LU
+        also for symmetric matrices; options that tune SuperLU are ignored.
 
     Returns
     -------

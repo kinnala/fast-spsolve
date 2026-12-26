@@ -37,6 +37,8 @@ pub trait Scalar:
     fn mag(self) -> f64;
     fn conj(self) -> Self;
     fn is_finite(self) -> bool;
+    /// self * s
+    fn scale(self, s: f64) -> Self;
     /// self - a * b, with fused multiply-adds if `FMA` is set.
     #[doc(hidden)]
     fn mul_sub<const FMA: bool>(self, a: Self, b: Self) -> Self;
@@ -49,6 +51,24 @@ pub trait Scalar:
         m: usize, n: usize, k: usize, a: *const Self, lda: usize, b: *const Self, ldb: usize,
         c: *mut Self, ldc: usize, w: &mut Work, par: bool,
     );
+    /// The lower triangle of C (n x n) -= A (n x k) * B (k x n), all
+    /// column-major. The upper triangle of C may be overwritten.
+    ///
+    /// # Safety
+    /// As for `gemm_sub`.
+    #[doc(hidden)]
+    unsafe fn gemm_sub_lower(
+        n: usize, k: usize, a: *const Self, lda: usize, b: *const Self, ldb: usize,
+        c: *mut Self, ldc: usize, w: &mut Work, par: bool,
+    ) {
+        if n <= 32 {
+            return Self::gemm_sub(n, n, k, a, lda, b, ldb, c, ldc, w, par);
+        }
+        let h = (n / 2).next_multiple_of(16);
+        Self::gemm_sub_lower(h, k, a, lda, b, ldb, c, ldc, w, par);
+        Self::gemm_sub(n - h, h, k, a.add(h), lda, b, ldb, c.add(h), ldc, w, par);
+        Self::gemm_sub_lower(n - h, k, a.add(h), lda, b.add(h * ldb), ldb, c.add(h * ldc + h), ldc, w, par);
+    }
 }
 
 impl Scalar for f64 {
@@ -67,6 +87,10 @@ impl Scalar for f64 {
         f64::is_finite(self)
     }
     #[inline(always)]
+    fn scale(self, s: f64) -> f64 {
+        self * s
+    }
+    #[inline(always)]
     fn mul_sub<const FMA: bool>(self, a: f64, b: f64) -> f64 {
         if FMA {
             (-a).mul_add(b, self)
@@ -79,6 +103,12 @@ impl Scalar for f64 {
         c: *mut f64, ldc: usize, w: &mut Work, par: bool,
     ) {
         kernels::gemm_sub_par(m, n, k, a, lda, b, 1, ldb, c, ldc, false, w, par)
+    }
+    unsafe fn gemm_sub_lower(
+        n: usize, k: usize, a: *const f64, lda: usize, b: *const f64, ldb: usize,
+        c: *mut f64, ldc: usize, w: &mut Work, par: bool,
+    ) {
+        kernels::gemm_sub_par(n, n, k, a, lda, b, 1, ldb, c, ldc, true, w, par)
     }
 }
 
@@ -96,6 +126,10 @@ impl Scalar for Complex64 {
     #[inline(always)]
     fn is_finite(self) -> bool {
         self.re.is_finite() && self.im.is_finite()
+    }
+    #[inline(always)]
+    fn scale(self, s: f64) -> Complex64 {
+        Complex64::new(self.re * s, self.im * s)
     }
     #[inline(always)]
     fn mul_sub<const FMA: bool>(self, a: Complex64, b: Complex64) -> Complex64 {

@@ -348,10 +348,10 @@ unsafe fn gemm_dispatch(
 /// Define a function that is compiled for AVX-512, AVX2 and the baseline, and
 /// picks the version for this CPU when called.
 macro_rules! simd {
-    ($(#[$doc:meta])* fn $name:ident($($arg:ident: $ty:ty),*) $body:block) => {
+    ($(#[$doc:meta])* $vis:vis fn $name:ident($($arg:ident: $ty:ty),*) $body:block) => {
         $(#[$doc])*
         #[inline]
-        fn $name<T: $crate::scalar::Scalar, const K: usize>($($arg: $ty),*) {
+        $vis fn $name<T: $crate::scalar::Scalar, const K: usize>($($arg: $ty),*) {
             #[inline(always)]
             fn body<T: $crate::scalar::Scalar, const K: usize, const FMA: bool>($($arg: $ty),*) $body
             #[cfg(target_arch = "x86_64")]

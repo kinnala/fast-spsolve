@@ -2,7 +2,8 @@
 //!
 //! The factorization is multifrontal and supernodal, with threshold partial
 //! pivoting inside the fronts and delayed pivots, so it also handles
-//! saddle-point matrices with zero diagonal blocks. It is multithreaded, and
+//! saddle-point matrices with zero diagonal blocks. Symmetric matrices are
+//! factorized as `L D L^T` with half the work. It is multithreaded, and
 //! its results are the same bit for bit for any number of threads.
 //!
 //! ```
@@ -25,8 +26,10 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 mod amd;
+mod equilibrate;
 mod error;
 mod kernels;
+mod ldlt;
 mod lu;
 mod matching;
 mod pool;
@@ -80,11 +83,19 @@ pub struct Options {
     /// Improve every solution by iterative refinement until the residual is at
     /// rounding level (usually no or one step).
     pub refine: bool,
+    /// Choose the pivots as if the rows and columns were scaled to entries of
+    /// about one. The factors are those of the matrix as given either way.
+    pub equilibrate: bool,
+    /// Factorize symmetric matrices as L D L^T, which takes about half the
+    /// time and memory. Entries a_ij and a_ji may differ by this much relative
+    /// to the largest entries of their rows and columns, as they do after
+    /// rounding; their mean is used then. `None`: always use LU.
+    pub symmetry_tolerance: Option<f64>,
 }
 
 impl Default for Options {
     fn default() -> Options {
-        Options { ordering: Ordering::Auto, diag_pivot_threshold: lu::THRESHOLD, refine: true }
+        Options { ordering: Ordering::Auto, diag_pivot_threshold: lu::THRESHOLD, refine: true, equilibrate: true, symmetry_tolerance: Some(1e-14) }
     }
 }
 
@@ -173,7 +184,25 @@ impl<T: Scalar> SparseLu<T> {
         n: usize, opts: Options, row_perm: Option<Arc<Vec<usize>>>, sym: Arc<Symbolic>,
         ptr: Arc<Vec<usize>>, idx: Arc<Vec<usize>>, vals: Vec<T>, csr: &Csc<T>,
     ) -> Result<Self, Error> {
-        let factor = |thresh: f64| LuFactor::factor(sym.clone(), &ptr, &idx, &vals, &csr.0, &csr.1, &csr.2, thresh);
+        let scaling = if opts.equilibrate { equilibrate::scaling(n, &ptr, &idx, &vals) } else { None };
+        let factor = |thresh: f64, scaling: Option<&(Vec<f64>, Vec<f64>)>, symmetric: bool| {
+            LuFactor::factor(sym.clone(), &ptr, &idx, &vals, &csr.0, &csr.1, &csr.2, thresh, scaling, symmetric)
+        };
+        // a threshold of 1 asks for the largest entry of the column as pivot
+        let symmetric = opts.diag_pivot_threshold < 1.0
+            && opts.symmetry_tolerance.is_some_and(|tol| {
+                ldlt::is_symmetric(n, &ptr, &idx, &vals, &csr.0, &csr.1, &csr.2, tol)
+            });
+        if symmetric {
+            // the same factors for rows and columns, also if rounding made
+            // them different
+            let scaling = scaling.as_ref().map(|(r, _)| (r.clone(), r.clone()));
+            match factor(opts.diag_pivot_threshold, scaling.as_ref(), true) {
+                Err(Error::Singular) => {} // or not suited: try LU
+                r => return Ok(SparseLu { n, opts, row_perm, ptr, idx, vals, lu: r? }),
+            }
+        }
+        let factor = |thresh: f64| factor(thresh, scaling.as_ref(), false);
         let lu = match factor(opts.diag_pivot_threshold) {
             // small pivots accepted for the sake of sparsity may have let a
             // later one underflow: take the largest before giving up
@@ -330,7 +359,13 @@ impl<T: Scalar> SparseLu<T> {
         self.lu.factors()
     }
 
-    /// Entries stored for L and U (the zeros inside dense blocks included).
+    /// Whether the matrix was factorized as L D L^T. The factors are available
+    /// as L and U = D L^T all the same.
+    pub fn is_symmetric(&self) -> bool {
+        self.lu.symmetric
+    }
+
+    /// Entries of L and U (the zeros inside dense blocks included).
     pub fn nnz(&self) -> usize {
         self.lu.nnz()
     }

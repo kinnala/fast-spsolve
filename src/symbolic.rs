@@ -3,9 +3,12 @@
 //! flops), elimination tree, column counts, relaxed supernodes and the row
 //! structure of every supernode (its frontal matrix index set).
 
+use std::borrow::Cow;
+
 pub const NONE: usize = usize::MAX;
 
 /// Symmetric adjacency structure (no self loops) of A + A^T.
+#[derive(Clone)]
 pub struct Graph {
     pub n: usize,
     pub xadj: Vec<usize>,
@@ -91,26 +94,65 @@ pub(crate) fn etree(g: &Graph, order: &[usize], pos: &[usize]) -> Vec<usize> {
     parent
 }
 
-/// Column counts of L (diagonal included) by traversing row subtrees.
+/// Number of entries in every column of L, diagonal included, in nearly linear
+/// time (Gilbert, Ng and Peyton 1994; the formulation of `cs_counts` in Davis,
+/// Direct Methods for Sparse Linear Systems, 2006).
+///
+/// Row i of L is a subtree of the elimination tree with root i. An unknown j is
+/// a leaf of it if it is the first one of its own subtree with an entry in row
+/// i. The leaves, and where the paths from them to i meet, are counted with
+/// signs in `count`; sums over subtrees then give the column counts.
 pub fn col_counts(g: &Graph, order: &[usize], pos: &[usize], parent: &[usize]) -> Vec<usize> {
     let n = g.n;
-    let mut count = vec![1usize; n];
-    let mut mark = vec![NONE; n];
-    for k in 0..n {
-        mark[k] = k;
-        for &u in g.nbrs(order[k]) {
-            let mut j = pos[u];
-            if j >= k {
-                continue;
-            }
-            while mark[j] != k {
-                count[j] += 1;
-                mark[j] = k;
-                j = parent[j];
-            }
+    let post = postorder(parent);
+    let mut first = vec![NONE; n]; // first descendant, as a postorder number
+    let mut count = vec![0isize; n];
+    for (k, &j) in post.iter().enumerate() {
+        count[j] = isize::from(first[j] == NONE); // a leaf of the tree
+        let mut i = j;
+        while i != NONE && first[i] == NONE {
+            first[i] = k;
+            i = parent[i];
         }
     }
-    count
+    let mut seen = vec![0usize; n]; // 1 + largest `first` of a leaf in row i
+    let mut prev_leaf = vec![NONE; n];
+    let mut anc: Vec<usize> = (0..n).collect(); // with path compression
+    for &j in &post {
+        if parent[j] != NONE {
+            count[parent[j]] -= 1;
+        }
+        for &u in g.nbrs(order[j]) {
+            let i = pos[u];
+            if i <= j || first[j] < seen[i] {
+                continue;
+            }
+            seen[i] = first[j] + 1;
+            count[j] += 1;
+            let prev = std::mem::replace(&mut prev_leaf[i], j);
+            if prev != NONE {
+                // least common ancestor of the two leaves
+                let mut q = prev;
+                while q != anc[q] {
+                    q = anc[q];
+                }
+                let mut v = prev;
+                while v != q {
+                    v = std::mem::replace(&mut anc[v], q);
+                }
+                count[q] -= 1;
+            }
+        }
+        if parent[j] != NONE {
+            anc[j] = parent[j];
+        }
+    }
+    for j in 0..n {
+        if parent[j] != NONE {
+            count[parent[j]] += count[j]; // children come before their parents
+        }
+    }
+    count.into_iter().map(|c| c as usize).collect()
 }
 
 fn flops_of(counts: &[usize]) -> f64 {
@@ -158,7 +200,7 @@ fn amd_order(g: &Graph) -> Vec<usize> {
 /// Merge indistinguishable vertices (identical closed neighbourhoods), e.g.
 /// the components of a vector field at one node. Returns the quotient graph
 /// and the member lists of its vertices.
-pub fn compress(g: &Graph) -> (Graph, Vec<Vec<usize>>) {
+pub fn compress(g: &Graph) -> (Cow<'_, Graph>, Vec<Vec<usize>>) {
     let n = g.n;
     // cheap sample: if no sampled vertex has an indistinguishable neighbour,
     // assume there is nothing to merge (scalar problems)
@@ -170,8 +212,7 @@ pub fn compress(g: &Graph) -> (Graph, Vec<Vec<usize>>) {
     let step = (n / 256).max(1);
     let any = (0..n).step_by(step).any(|v| g.nbrs(v).iter().any(|&u| closed_eq(v, u)));
     if !any {
-        let g2 = Graph { n, xadj: g.xadj.clone(), adj: g.adj.clone() };
-        return (g2, (0..n).map(|v| vec![v]).collect());
+        return (Cow::Borrowed(g), (0..n).map(|v| vec![v]).collect());
     }
     let mut key: Vec<(u64, usize)> = (0..n)
         .map(|v| {
@@ -251,8 +292,7 @@ pub fn compress(g: &Graph) -> (Graph, Vec<Vec<usize>>) {
     }
     if members.len() == n {
         // nothing merged: keep the graph as it is
-        let g2 = Graph { n, xadj: g.xadj.clone(), adj: g.adj.clone() };
-        return (g2, (0..n).map(|v| vec![v]).collect());
+        return (Cow::Borrowed(g), (0..n).map(|v| vec![v]).collect());
     }
     // renumber groups by their smallest member, keeping the original locality
     for mem in members.iter_mut() {
@@ -286,7 +326,7 @@ pub fn compress(g: &Graph) -> (Graph, Vec<Vec<usize>>) {
         adj[s..].sort_unstable();
         xadj.push(adj.len());
     }
-    (Graph { n: m, xadj, adj }, members)
+    (Cow::Owned(Graph { n: m, xadj, adj }), members)
 }
 
 /// METIS multilevel nested dissection (METIS_NodeND) on the compressed graph,
@@ -315,6 +355,9 @@ fn metis_compressed(n0: usize, g: &Graph, members: &[Vec<usize>]) -> Option<Vec<
     let status = unsafe {
         m::METIS_SetDefaultOptions(opts.as_mut_ptr());
         opts[m::moptions_et_METIS_OPTION_SEED as usize] = 42;
+        // one refinement pass instead of ten: up to 30 % faster, and the
+        // orderings are about as good
+        opts[m::moptions_et_METIS_OPTION_NITER as usize] = 1;
         m::METIS_NodeND(
             &mut nv,
             xadj.as_mut_ptr(),
@@ -340,15 +383,25 @@ fn metis_compressed(_n0: usize, _g: &Graph, _m: &[Vec<usize>]) -> Option<Vec<usi
     None
 }
 
-/// METIS pays off when the factorization time it saves (about 40 % of the
-/// flops of the BFS nested dissection) exceeds its own run time (about
-/// 0.5 us per edge of the compressed graph). Factor rate on the build target:
-/// ~10 GFlop/s in Wasm (single thread, simd128), ~30 GFlop/s natively.
-/// Run METIS when flops_nd > METIS_K * edges.
-#[cfg(target_family = "wasm")]
-const METIS_K: f64 = 1.25e4;
+/// Matrices up to this order are always ordered by AMD.
+const SMALL: usize = 3000;
+
+/// Nested dissection and METIS pay off when the factorization time they save
+/// exceeds their own run time, which grows with the number of edges of the
+/// compressed graph. They are run if the best ordering so far needs more than
+/// ND_K or METIS_K operations per edge. The limits were chosen on 56 matrices,
+/// mostly finite elements, where 2D problems need up to 7e3 operations per edge
+/// with AMD and 3D problems from 2.5e4 (n > 20 000). Anything from 7.5e3 to
+/// 1.3e4 for ND_K and from 1.8e4 for METIS_K works about equally well there.
+#[cfg(not(target_family = "wasm"))]
+const ND_K: f64 = 1e4;
 #[cfg(not(target_family = "wasm"))]
 const METIS_K: f64 = 3.75e4;
+/// In WebAssembly the factorization is about three times slower in relation.
+#[cfg(target_family = "wasm")]
+const ND_K: f64 = 3.3e3;
+#[cfg(target_family = "wasm")]
+const METIS_K: f64 = 1.25e4;
 
 /// Nested dissection with BFS level-structure separators on the compressed
 /// graph (vertex weights = merged dofs); small leaves kept in BFS order.
@@ -635,101 +688,51 @@ impl Symbolic {
             }
             pos
         };
-        // ordering by predicted work: AMD alone for small problems; for
-        // medium ones AMD first and nested dissection only if AMD's factor is
-        // expensive (3D, saddle points); nested dissection for large meshes,
-        // with AMD as a safeguard for graphs without good separators.
-        // `ordering` overrides this rule.
-        let nnz_a = g.adj.len() + n;
-        let mut cands: Vec<(&'static str, Vec<usize>, Option<(Vec<usize>, Vec<usize>)>)> = vec![];
-        let counts_of = |o: &[usize]| {
-            let pos = inv(o);
-            let parent = etree(&g, o, &pos);
-            let cc = col_counts(&g, o, &pos, &parent);
-            (parent, cc)
+        // Ordering by predicted work, `ordering` overrides this: AMD first,
+        // which is quick and the best choice for most 2D problems. Only if its
+        // factors are expensive, as in 3D, nested dissection is worth a try,
+        // and only if the better of the two still is, METIS.
+        type Cand = (&'static str, Vec<usize>, Option<(Vec<usize>, Vec<usize>)>);
+        let mut cands: Vec<Cand> = vec![];
+        // adds a candidate and returns its predicted work
+        let add = |cands: &mut Vec<Cand>, name: &'static str, o: Vec<usize>| {
+            tick("  order done");
+            let pos = inv(&o);
+            let parent = etree(&g, &o, &pos);
+            tick("  etree");
+            let cc = col_counts(&g, &o, &pos, &parent);
+            let flops = flops_of(&cc);
+            cands.push((name, o, Some((parent, cc))));
+            tick(name);
+            flops
         };
-        let run_amd = |cands: &mut Vec<_>| -> f64 {
-            let p = amd_order(&g);
-            let pc = counts_of(&p);
-            let fl = flops_of(&pc.1);
-            cands.push(("amd", p, Some(pc)));
-            fl
-        };
-        if ordering == Ordering::Natural {
-            cands.push(("natural", (0..n).collect(), None));
-        }
-        let want_nd = match ordering {
-            Ordering::Amd | Ordering::Natural => false,
-            Ordering::NestedDissection | Ordering::Metis => true,
-            _ if n <= 3000 => false,
-            _ if n <= 50000 => {
-                let fl = run_amd(&mut cands);
-                tick("amd");
-                fl > 400.0 * nnz_a as f64
+        match ordering {
+            Ordering::Natural => cands.push(("natural", (0..n).collect(), None)),
+            Ordering::Amd => {
+                add(&mut cands, "amd", amd_order(&g));
             }
-            _ => true,
-        };
-        if !want_nd && cands.is_empty() {
-            run_amd(&mut cands);
-            tick("amd");
-        }
-        if want_nd {
-            let (gc, members) = compress(&g);
-            tick("compress");
-            let ecomp = gc.adj.len() as f64;
-            let mut nd_flops = f64::INFINITY;
-            type Cand = (Vec<usize>, (Vec<usize>, Vec<usize>));
-            let metis_cand = || {
-                metis_compressed(n, &gc, &members).map(|mo| {
-                    let pc = counts_of(&mo);
-                    (mo, pc)
-                })
-            };
-            let mut metis_done: Option<Option<Cand>> = None;
-            if ordering != Ordering::Metis {
-                let nd = nd_compressed(n, &gc, &members);
-                tick("nd");
-                let (parent, cc) = counts_of(&nd);
-                nd_flops = flops_of(&cc);
-                let nnz_l: usize = cc.iter().sum();
-                let need_amd = cands.is_empty() && ordering != Ordering::NestedDissection && nnz_l > 30 * nnz_a;
-                let need_metis = ordering != Ordering::NestedDissection && nd_flops > METIS_K * ecomp;
-                let _ = need_metis; // used by the parallel build only
-                if need_amd {
-                    // When both are needed, the AMD safeguard runs next to
-                    // METIS (only what the sequential rules ask for is run).
-                    #[cfg(all(feature = "parallel", not(target_os = "emscripten")))]
-                    if need_metis && crate::pool::threads() > 1 {
-                        let (a, m) = rayon::join(
-                            || {
-                                let p = amd_order(&g);
-                                let pc = counts_of(&p);
-                                (p, pc)
-                            },
-                            metis_cand,
-                        );
-                        cands.push(("amd", a.0, Some(a.1)));
-                        metis_done = Some(m);
-                        tick("amd (safeguard) + metis, concurrently");
-                    }
-                    if metis_done.is_none() {
-                        run_amd(&mut cands);
-                        tick("amd (safeguard)");
-                    }
-                }
-                cands.push(("nd", nd, Some((parent, cc))));
+            Ordering::NestedDissection | Ordering::Metis => {
+                let (gc, members) = compress(&g);
+                let metis = if ordering == Ordering::Metis { metis_compressed(n, &gc, &members) } else { None };
+                match metis {
+                    Some(o) => add(&mut cands, "metis", o),
+                    None => add(&mut cands, "nd", nd_compressed(n, &gc, &members)),
+                };
             }
-            let try_metis = ordering == Ordering::Metis || (ordering != Ordering::NestedDissection && nd_flops > METIS_K * ecomp);
-            if try_metis {
-                let mo = metis_done.take().unwrap_or_else(|| {
-                    let r = metis_cand();
-                    tick("metis");
-                    r
-                });
-                if let Some((mo, pc)) = mo {
-                    cands.push(("metis", mo, Some(pc)));
-                } else if ordering == Ordering::Metis {
-                    cands.push(("nd", nd_compressed(n, &gc, &members), None));
+            Ordering::Auto => {
+                let amd = add(&mut cands, "amd", amd_order(&g));
+                if n > SMALL {
+                    let (gc, members) = compress(&g);
+                    tick("compress");
+                    let edges = gc.adj.len() as f64;
+                    if amd > ND_K * edges {
+                        let nd = add(&mut cands, "nd", nd_compressed(n, &gc, &members));
+                        if amd.min(nd) > METIS_K * edges {
+                            if let Some(o) = metis_compressed(n, &gc, &members) {
+                                add(&mut cands, "metis", o);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -916,5 +919,62 @@ impl Symbolic {
         }
         tick("structures");
         Symbolic { n, order: order2, pos: pos2, sn_start, sn_parent, sn_rows, ordering: name }
+    }
+}
+
+#[cfg(test)]
+mod count_tests {
+    use super::*;
+
+    /// Entries per column by symbolic elimination, row by row.
+    fn direct(g: &Graph, order: &[usize], pos: &[usize], parent: &[usize]) -> Vec<usize> {
+        let mut count = vec![1; g.n];
+        for i in 0..g.n {
+            let mut mark = vec![false; g.n];
+            mark[i] = true;
+            for &u in g.nbrs(order[i]) {
+                let mut j = pos[u];
+                while j < i && !mark[j] {
+                    count[j] += 1;
+                    mark[j] = true;
+                    j = parent[j];
+                }
+            }
+        }
+        count
+    }
+
+    #[test]
+    fn column_counts_are_exact() {
+        let mut seed = 1u64;
+        let mut random = move |m: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % m
+        };
+        for case in 0..200 {
+            // from almost empty (many trees) to nearly dense
+            let n = 1 + random(60);
+            let mut cols = vec![vec![]; n];
+            for _ in 0..random(4 * n + 1) {
+                cols[random(n)].push(random(n));
+            }
+            let (mut ptr, mut idx) = (vec![0], vec![]);
+            for c in &mut cols {
+                c.sort_unstable();
+                c.dedup();
+                idx.extend_from_slice(c);
+                ptr.push(idx.len());
+            }
+            let g = Graph::from_csc(n, &ptr, &idx);
+            let mut order: Vec<usize> = (0..n).collect();
+            for i in (1..n).rev() {
+                order.swap(i, random(i + 1));
+            }
+            let mut pos = vec![0; n];
+            order.iter().enumerate().for_each(|(k, &v)| pos[v] = k);
+            let parent = etree(&g, &order, &pos);
+            let expected = direct(&g, &order, &pos, &parent);
+            assert_eq!(col_counts(&g, &order, &pos, &parent), expected, "case {case}");
+        }
     }
 }
