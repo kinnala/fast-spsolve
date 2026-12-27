@@ -3,6 +3,8 @@
 //! flops), elimination tree, column counts, relaxed supernodes and the row
 //! structure of every supernode (its frontal matrix index set).
 
+use crate::mirror::column_ranges;
+use crate::pool;
 use std::borrow::Cow;
 
 pub const NONE: usize = usize::MAX;
@@ -16,30 +18,53 @@ pub struct Graph {
 }
 
 impl Graph {
-    pub fn from_csc(n: usize, colptr: &[usize], rowidx: &[usize]) -> Graph {
-        // transpose pattern by counting sort (rows come out sorted)
-        let nnz = colptr[n];
-        let mut tptr = vec![0usize; n + 1];
-        for &i in &rowidx[..nnz] {
-            tptr[i + 1] += 1;
-        }
-        for i in 0..n {
-            tptr[i + 1] += tptr[i];
-        }
-        let mut fill = tptr[..n].to_vec();
-        let mut tidx = vec![0usize; nnz];
-        for j in 0..n {
-            for &i in &rowidx[colptr[j]..colptr[j + 1]] {
-                tidx[fill[i]] = j;
-                fill[i] += 1;
+    /// The graph of A + A^T, given the pattern of A (sorted indices) and the
+    /// rows and columns of the few entries that have no mirror image, sorted.
+    pub fn from_symmetric(n: usize, ptr: &[usize], idx: &[usize], unpaired: &[(usize, usize)]) -> Graph {
+        let parts = pool::map(column_ranges(n, ptr), |range| {
+            let mut adj = Vec::with_capacity(ptr[range.end] - ptr[range.start]);
+            let mut ends = Vec::with_capacity(range.len());
+            let first = unpaired.partition_point(|&(i, _)| i < range.start);
+            let mut missing = unpaired[first..].iter().peekable();
+            for j in range {
+                let start = adj.len();
+                let col = &idx[ptr[j]..ptr[j + 1]];
+                let k = col.partition_point(|&i| i < j);
+                adj.extend_from_slice(&col[..k]);
+                adj.extend_from_slice(&col[k + usize::from(col.get(k) == Some(&j))..]);
+                let own = adj.len();
+                while let Some(&(_, i)) = missing.next_if(|&&(row, _)| row == j) {
+                    adj.push(i);
+                }
+                if adj.len() > own {
+                    adj[start..].sort_unstable();
+                }
+                ends.push(adj.len());
             }
-        }
-        // union of column j of A and of A^T (both sorted), without the diagonal
+            (adj, ends)
+        });
         let mut xadj = Vec::with_capacity(n + 1);
         xadj.push(0);
-        let mut adj = Vec::with_capacity(2 * nnz);
+        let mut adj: Vec<usize> = vec![];
+        for (a, ends) in parts {
+            let start = adj.len();
+            xadj.extend(ends.iter().map(|e| start + e));
+            if adj.is_empty() {
+                adj = a;
+            } else {
+                adj.extend_from_slice(&a);
+            }
+        }
+        Graph { n, xadj, adj }
+    }
+
+    /// The graph of A + A^T, given the patterns of both (sorted indices).
+    pub fn from_both(n: usize, ptr: &[usize], idx: &[usize], tptr: &[usize], tidx: &[usize]) -> Graph {
+        let mut xadj = Vec::with_capacity(n + 1);
+        xadj.push(0);
+        let mut adj = Vec::with_capacity(2 * ptr[n]);
         for j in 0..n {
-            let (x, y) = (&rowidx[colptr[j]..colptr[j + 1]], &tidx[tptr[j]..tptr[j + 1]]);
+            let (x, y) = (&idx[ptr[j]..ptr[j + 1]], &tidx[tptr[j]..tptr[j + 1]]);
             let (mut p, mut q) = (0, 0);
             let mut last = NONE;
             while p < x.len() || q < y.len() {
@@ -201,6 +226,23 @@ fn amd_order(g: &Graph) -> Vec<usize> {
     super::amd::amd_order(g.n, &g.xadj, &g.adj)
 }
 
+/// Whether two vertices have the same neighbours, apart from each other.
+fn indistinguishable(g: &Graph, a: usize, b: usize) -> bool {
+    let (x, y) = (g.nbrs(a), g.nbrs(b));
+    x.len() == y.len() && x.iter().filter(|&&u| u != b).eq(y.iter().filter(|&&u| u != a))
+}
+
+/// An estimate, from a sample, of the size of the compressed graph relative to
+/// the graph.
+fn merged_fraction(g: &Graph) -> f64 {
+    let sample = (0..g.n).step_by((g.n / 256).max(1));
+    let count = sample.len();
+    let sum: f64 = sample
+        .map(|v| 1.0 / (1 + g.nbrs(v).iter().filter(|&&u| indistinguishable(g, v, u)).count()) as f64)
+        .sum();
+    sum / count as f64
+}
+
 /// Merge indistinguishable vertices (identical closed neighbourhoods), e.g.
 /// the components of a vector field at one node. Returns the quotient graph
 /// and the member lists of its vertices.
@@ -208,13 +250,8 @@ pub fn compress(g: &Graph) -> (Cow<'_, Graph>, Vec<Vec<usize>>) {
     let n = g.n;
     // cheap sample: if no sampled vertex has an indistinguishable neighbour,
     // assume there is nothing to merge (scalar problems)
-    let closed_eq = |a: usize, b: usize| {
-        let (x, y) = (g.nbrs(a), g.nbrs(b));
-        x.len() == y.len()
-            && x.iter().filter(|&&u| u != b).eq(y.iter().filter(|&&u| u != a))
-    };
     let step = (n / 256).max(1);
-    let any = (0..n).step_by(step).any(|v| g.nbrs(v).iter().any(|&u| closed_eq(v, u)));
+    let any = (0..n).step_by(step).any(|v| g.nbrs(v).iter().any(|&u| indistinguishable(g, v, u)));
     if !any {
         return (Cow::Borrowed(g), (0..n).map(|v| vec![v]).collect());
     }
@@ -399,14 +436,12 @@ impl Symbolic {
         self.sn_parent.len()
     }
 
-    /// Analysis of the pattern of A + A^T, given the compressed pattern of A
-    /// (columns or rows; sorted indices).
-    pub fn analyze(n: usize, colptr: &[usize], rowidx: &[usize], ordering: Ordering) -> Symbolic {
+    /// Analysis of a graph, see above.
+    pub fn analyze(g: Graph, ordering: Ordering) -> Symbolic {
+        let n = g.n;
         let prof = std::env::var("FAST_SPSOLVE_PROFILE").is_ok();
         let t0 = std::time::Instant::now();
         let tick = |what: &str| if prof { eprintln!("  {what}: {:.1} ms", t0.elapsed().as_secs_f64() * 1e3) };
-        let g = Graph::from_csc(n, colptr, rowidx);
-        tick("graph");
         let inv = |order: &[usize]| {
             let mut pos = vec![0; order.len()];
             for (k, &v) in order.iter().enumerate() {
@@ -445,7 +480,10 @@ impl Symbolic {
             }
             Ordering::Auto => {
                 let amd = add(&mut cands, "amd", amd_order(&g));
-                if n > SMALL {
+                // the compressed graph is not needed if METIS is out of the
+                // question according to an estimate of its size
+                let merged = |f: f64| f * (g.adj.len() as f64 * f + METIS_VERTEX * n as f64);
+                if n > SMALL && amd > 0.5 * METIS_K * merged(merged_fraction(&g)) {
                     let (gc, members) = compress(&g);
                     tick("compress");
                     let work = gc.adj.len() as f64 + METIS_VERTEX * gc.n as f64;
@@ -686,7 +724,29 @@ mod count_tests {
                 idx.extend_from_slice(c);
                 ptr.push(idx.len());
             }
-            let g = Graph::from_csc(n, &ptr, &idx);
+            let vals = vec![0.0; idx.len()];
+            let (tptr, tidx, _) = crate::lu::flip(n, &ptr, &idx, &vals);
+            let g = Graph::from_both(n, &ptr, &idx, &tptr, &tidx);
+            // the same from the symmetric pattern, with a diagonal
+            let (mut sp, mut si) = (vec![0], vec![]);
+            for v in 0..n {
+                let k = g.nbrs(v).partition_point(|&u| u < v);
+                si.extend_from_slice(&g.nbrs(v)[..k]);
+                si.extend((v % 3 > 0).then_some(v));
+                si.extend_from_slice(&g.nbrs(v)[k..]);
+                sp.push(si.len());
+            }
+            let h = Graph::from_symmetric(n, &sp, &si, &[]);
+            assert!(h.xadj == g.xadj && h.adj == g.adj);
+            // the same from the original pattern
+            let mut unpaired = vec![];
+            for j in 0..n {
+                let column = idx[ptr[j]..ptr[j + 1]].iter().map(|&i| (i, j));
+                unpaired.extend(column.filter(|&(i, j)| idx[ptr[i]..ptr[i + 1]].binary_search(&j).is_err()));
+            }
+            unpaired.sort_unstable();
+            let h = Graph::from_symmetric(n, &ptr, &idx, &unpaired);
+            assert!(h.xadj == g.xadj && h.adj == g.adj);
             let mut order: Vec<usize> = (0..n).collect();
             for i in (1..n).rev() {
                 order.swap(i, random(i + 1));

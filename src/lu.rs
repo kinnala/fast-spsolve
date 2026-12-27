@@ -443,10 +443,6 @@ impl<T: Scalar> LuFactor<T> {
     /// its column-compressed and its row-compressed arrays. The pivots are
     /// chosen for the matrix multiplied by the factors in `scaling` (powers of
     /// two), but the result is a factorization of the matrix as given.
-    ///
-    /// With `symmetric`, the symmetric part of the matrix is factorized with
-    /// diagonal pivots. The row and the column factors must then be the same.
-    /// `Error::Singular` can also mean that this is not possible.
     #[allow(clippy::too_many_arguments)]
     pub fn factor(
         sym: Arc<Symbolic>,
@@ -458,29 +454,23 @@ impl<T: Scalar> LuFactor<T> {
         rvals: &[T],
         diag_thresh: f64,
         scaling: Option<&(Vec<f64>, Vec<f64>)>,
-        symmetric: bool,
     ) -> Result<LuFactor<T>, Error> {
         let par = tree::par_alloc();
-        if symmetric {
-            let ldlt = Ldlt {
-                pool: tree::BufPool::new(par),
-                diag_thresh,
-                scaling: scaling.map(|s| &s.0[..]),
-                sym: &sym,
-                colptr,
-                rowidx,
-                vals,
-                rowptr,
-                colidx,
-                rvals,
-                delayed: Default::default(),
-            };
-            let outs = tree::run(&sym, &ldlt)?;
-            return Ok(Self::collect(sym, outs, true));
-        }
         let lu = Lu { pool: tree::BufPool::new(par), diag_thresh, scaling, sym: &sym, colptr, rowidx, vals, rowptr, colidx, rvals };
         let outs = tree::run(&sym, &lu)?;
         Ok(Self::collect(sym, outs, false))
+    }
+
+    /// L D L^T of a symmetric matrix, scaled likewise by the same factors for
+    /// rows and columns. `Error::Singular` can also mean that the diagonal has
+    /// too few acceptable pivots.
+    pub fn factor_symmetric(
+        sym: Arc<Symbolic>, colptr: &[usize], rowidx: &[usize], vals: &[T], diag_thresh: f64, scaling: Option<&[f64]>,
+    ) -> Result<LuFactor<T>, Error> {
+        let pool = tree::BufPool::new(tree::par_alloc());
+        let ldlt = Ldlt { pool, diag_thresh, scaling, sym: &sym, colptr, rowidx, vals, delayed: Default::default() };
+        let outs = tree::run(&sym, &ldlt)?;
+        Ok(Self::collect(sym, outs, true))
     }
 
     fn collect(sym: Arc<Symbolic>, outs: Vec<(Front<T>, usize)>, symmetric: bool) -> LuFactor<T> {

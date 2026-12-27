@@ -16,6 +16,16 @@ pub fn threads() -> usize {
     1
 }
 
+/// `f` of every item, on several threads if there are any.
+pub fn map<I: Send, R: Send>(items: Vec<I>, f: impl Fn(I) -> R + Sync) -> Vec<R> {
+    #[cfg(all(feature = "parallel", not(target_os = "emscripten")))]
+    if items.len() > 1 && threads() > 1 {
+        use rayon::prelude::*;
+        return items.into_par_iter().map(&f).collect();
+    }
+    items.into_iter().map(f).collect()
+}
+
 #[cfg(all(feature = "parallel", not(target_os = "emscripten")))]
 mod imp {
     use std::sync::atomic::{AtomicUsize, Ordering};

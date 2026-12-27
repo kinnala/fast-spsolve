@@ -376,3 +376,29 @@ def test_same_nested_dissection_for_any_number_of_threads(threads):
     np.testing.assert_array_equal(orders[0], orders[1])
     np.testing.assert_array_equal(orders[0], orders[2])
     assert lu.nnz < fast_spsolve.splu(A, permc_spec="AMD").nnz
+
+
+@pytest.mark.parametrize("share", [0.01, 0.4])
+def test_symmetric_values_in_an_unsymmetric_pattern(threads, share):
+    """Entries that are zero up to rounding errors, stored on one side only."""
+    A = symmetric_problem("definite")
+    n = A.shape[0]
+    rng = np.random.default_rng(3)
+    k = int(share * A.nnz)
+    tiny = sp.csc_array((rng.uniform(-1e-17, 1e-17, k), (rng.integers(0, n, k), rng.integers(0, n, k))), shape=(n, n))
+    B = sp.csc_array(A + tiny)
+    b = rng.standard_normal(n)
+    results = []
+    for threads_ in (1, 4):
+        fast_spsolve.set_num_threads(threads_)
+        lu = fast_spsolve.splu(B)
+        assert lu.info["method"] == "LDLT"
+        assert lu.refactorize(B).info["method"] == "LDLT"
+        assert backward_error(B, lu.solve(b), b) < 1e-14
+        C = B.copy()
+        C.data = C.data * rng.uniform(0.9, 1.1, C.nnz)
+        other = lu.refactorize(C)
+        assert other.info["method"] == "LU"
+        assert backward_error(C, other.solve(b), b) < 1e-11
+        results.append(lu.solve(b))
+    np.testing.assert_array_equal(*results)

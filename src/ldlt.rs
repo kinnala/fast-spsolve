@@ -20,46 +20,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 const NB: usize = 64;
 const SB: usize = 8;
 
-/// Whether A, given column- and row-compressed, is symmetric up to rounding:
-/// |a_ij - a_ji| <= tol * sqrt(m_i m_j), where m_i is the largest magnitude in
-/// row and column i. Entries missing on one side count as zeros.
-pub fn is_symmetric<T: Scalar>(
-    n: usize, ptr: &[usize], idx: &[usize], vals: &[T], tptr: &[usize], tidx: &[usize], tvals: &[T], tol: f64,
-) -> bool {
-    let mut scale: Vec<f64> = vec![]; // computed when first needed
-    let mut close = |i: usize, j: usize, a: T, b: T| {
-        if a == b {
-            return true;
-        }
-        if scale.is_empty() {
-            scale = vec![0.0; n];
-            for j in 0..n {
-                for p in ptr[j]..ptr[j + 1] {
-                    let v = vals[p].mag();
-                    scale[j] = scale[j].max(v);
-                    scale[idx[p]] = scale[idx[p]].max(v);
-                }
-            }
-        }
-        (a - b).mag() <= tol * scale[i].sqrt() * scale[j].sqrt()
-    };
-    for j in 0..n {
-        let (mut p, mut q) = (ptr[j], tptr[j]);
-        let (pe, qe) = (ptr[j + 1], tptr[j + 1]);
-        while p < pe || q < qe {
-            let (i, k) = (if p < pe { idx[p] } else { NONE }, if q < qe { tidx[q] } else { NONE });
-            let a = if i <= k { vals[p] } else { T::ZERO };
-            let b = if k <= i { tvals[q] } else { T::ZERO };
-            if !close(i.min(k), j, a, b) {
-                return false;
-            }
-            p += usize::from(i <= k);
-            q += usize::from(k <= i);
-        }
-    }
-    true
-}
-
 /// Swap rows and columns p < q of a symmetric matrix of which only the lower
 /// triangle is stored; columns before p hold L.
 unsafe fn swap_symmetric<T>(f: *mut T, n: usize, p: usize, q: usize) {
@@ -165,7 +125,8 @@ unsafe fn ldlt_partial<T: Scalar>(f: *mut T, nf: usize, kf: usize, ids: &mut [us
     }
 }
 
-/// The matrix in both orientations; its symmetric part is factorized.
+/// The matrix by columns. Of the entries a_ij and a_ji, which may differ by
+/// rounding errors, the one in the column that is eliminated first is used.
 pub(crate) struct Ldlt<'a, T> {
     pub pool: tree::BufPool<T>,
     pub diag_thresh: f64,
@@ -175,9 +136,6 @@ pub(crate) struct Ldlt<'a, T> {
     pub colptr: &'a [usize],
     pub rowidx: &'a [usize],
     pub vals: &'a [T],
-    pub rowptr: &'a [usize],
-    pub colidx: &'a [usize],
-    pub rvals: &'a [T],
     /// pivots passed on to a parent so far
     pub delayed: AtomicUsize,
 }
@@ -208,13 +166,11 @@ impl<T: Scalar> Fronts for Ldlt<'_, T> {
             for j in f..l {
                 let v = sym.order[j];
                 let col = &mut front[map[j] * nf..][..nf];
-                // half of a_ij and half of a_ji: exact if they are equal
-                let column = self.rowidx[self.colptr[v]..self.colptr[v + 1]].iter().zip(&self.vals[self.colptr[v]..]);
-                let row = self.colidx[self.rowptr[v]..self.rowptr[v + 1]].iter().zip(&self.rvals[self.rowptr[v]..]);
-                for (&i, &x) in column.chain(row) {
+                let range = self.colptr[v]..self.colptr[v + 1];
+                for (&i, &x) in self.rowidx[range.clone()].iter().zip(&self.vals[range]) {
                     let pos = sym.pos[i];
                     if pos >= j {
-                        col[map[pos]] += x.scale(self.scaling.map_or(0.5, |r| 0.5 * r[i] * r[v]));
+                        col[map[pos]] = self.scaling.map_or(x, |r| x.scale(r[i] * r[v]));
                     }
                 }
             }
@@ -357,24 +313,6 @@ impl<T: Scalar> Ldlt<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn symmetry() {
-        let check = |a: [f64; 4], tol| {
-            let (ptr, idx) = ([0, 2, 4], [0, 1, 0, 1]);
-            is_symmetric(2, &ptr, &idx, &a, &ptr, &idx, &[a[0], a[2], a[1], a[3]], tol)
-        };
-        assert!(check([1.0, 2.0, 2.0, 3.0], 0.0));
-        assert!(check([1.0, 2.0, 2.0 + 1e-15, 3.0], 1e-14));
-        assert!(!check([1.0, 2.0, 2.0 + 1e-12, 3.0], 1e-14));
-        assert!(!check([1.0, f64::NAN, f64::NAN, 3.0], 1e-14));
-        // relative to the rows and columns, not to the matrix
-        assert!(!check([1.0, 1e-20, 2e-20, 1e-30], 1e-14) && check([1.0, 1e-20, 2e-20, 1.0], 1e-14));
-        // an entry that is missing on one side: [[1, 1e-20], [0, 1]]
-        let (p, i, v, tp, ti) = ([0, 1, 3], [0, 0, 1], [1.0, 1e-20, 1.0], [0, 2, 3], [0, 1, 1]);
-        assert!(is_symmetric(2, &p, &i, &v, &tp, &ti, &[1.0, 1e-20, 1.0], 1e-14));
-        assert!(!is_symmetric(2, &p, &i, &v, &tp, &ti, &[1.0, 1e-20, 1.0], 0.0));
-    }
 
     #[test]
     fn swaps_keep_the_matrix_symmetric() {

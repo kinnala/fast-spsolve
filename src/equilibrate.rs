@@ -6,6 +6,8 @@
 //! bad pivots, and on fine meshes so many were delayed that the factors filled
 //! in.
 
+use crate::mirror::column_ranges;
+use crate::pool;
 use crate::scalar::Scalar;
 
 /// Rounds of the iteration. One is enough for most matrices.
@@ -58,6 +60,32 @@ fn balanced(m: &[f64]) -> bool {
     hi <= BALANCED * lo
 }
 
+/// The same for a symmetric matrix, with r = c.
+pub fn symmetric_scaling<T: Scalar>(n: usize, ptr: &[usize], idx: &[usize], vals: &[T]) -> Option<Vec<f64>> {
+    let mut r = vec![1.0f64; n];
+    for round in 0..ROUNDS {
+        let maxima = pool::map(column_ranges(n, ptr), |range| {
+            let maximum = |j: usize| {
+                let col = ptr[j]..ptr[j + 1];
+                let values = idx[col.clone()].iter().zip(&vals[col]).map(|(&i, v)| v.mag() * r[i] * r[j]);
+                values.fold(0.0, |a, b| if b > a { b } else { a })
+            };
+            range.map(maximum).collect::<Vec<f64>>()
+        })
+        .concat();
+        if round == 0 && balanced(&maxima) {
+            return None;
+        }
+        for (s, m) in r.iter_mut().zip(&maxima) {
+            if *m > 0.0 && m.is_finite() {
+                *s /= m.sqrt();
+            }
+        }
+    }
+    r.iter_mut().for_each(|s| *s = power_of_two(*s));
+    Some(r)
+}
+
 /// The power of two below the positive number x, with limited exponent.
 fn power_of_two(x: f64) -> f64 {
     let e = ((x.to_bits() >> 52) as i64 - 1023).clamp(-MAX_EXPONENT, MAX_EXPONENT);
@@ -84,6 +112,7 @@ mod tests {
         let coupling = [1e-4 * r[1] * c[0], 1e-4 * r[0] * c[1]];
         assert!(coupling.iter().all(|v| (0.1..=5.0).contains(v)), "{coupling:?}");
         assert!(r[0] * c[0] <= 2.0);
+        assert!(r == c && symmetric_scaling(2, &ptr, &idx, &vals) == Some(r));
     }
 
     #[test]

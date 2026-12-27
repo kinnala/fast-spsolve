@@ -33,6 +33,7 @@ mod ldlt;
 mod lu;
 mod matching;
 mod metis;
+mod mirror;
 mod pool;
 #[cfg(feature = "python")]
 mod python;
@@ -50,7 +51,8 @@ pub use symbolic::Ordering;
 
 use lu::{flip, LuFactor};
 use std::sync::Arc;
-use symbolic::Symbolic;
+use mirror::{symmetry, Symmetry};
+use symbolic::{Graph, Symbolic};
 
 /// Matrices with fewer unknowns are factorized on the calling thread.
 const POOL_MIN_N: usize = 1000;
@@ -90,7 +92,7 @@ pub struct Options {
     /// Factorize symmetric matrices as L D L^T, which takes about half the
     /// time and memory. Entries a_ij and a_ji may differ by this much relative
     /// to the largest entries of their rows and columns, as they do after
-    /// rounding; their mean is used then. `None`: always use LU.
+    /// rounding; one of them is used then. `None`: always use LU.
     pub symmetry_tolerance: Option<f64>,
 }
 
@@ -138,6 +140,34 @@ fn validate<T>(n: usize, ptr: &[usize], idx: &[usize], vals: &[T]) -> Result<(),
     Ok(())
 }
 
+impl Options {
+    /// The tolerance of symmetry, if L D L^T is to be considered. A threshold of
+    /// 1 asks for the largest entry of the column as pivot, which is LU.
+    fn tolerance(&self) -> Option<f64> {
+        self.symmetry_tolerance.filter(|_| self.diag_pivot_threshold < 1.0)
+    }
+}
+
+/// The matrix by columns; the pattern is shared by refactorizations.
+struct Columns<T> {
+    ptr: Arc<Vec<usize>>,
+    idx: Arc<Vec<usize>>,
+    vals: Vec<T>,
+}
+
+impl<T> From<Csc<T>> for Columns<T> {
+    fn from((ptr, idx, vals): Csc<T>) -> Self {
+        Columns { ptr: Arc::new(ptr), idx: Arc::new(idx), vals }
+    }
+}
+
+/// The matrix by rows, which L D L^T does not need.
+enum Rows<T> {
+    /// not computed yet, but compared with the columns; few entries unpaired
+    Compared(Symmetry),
+    Own(Csc<T>),
+}
+
 impl<T: Scalar> SparseLu<T> {
     /// Factorize the n x n matrix with the given column-compressed arrays; the
     /// row indices of each column must be sorted and unique.
@@ -147,6 +177,13 @@ impl<T: Scalar> SparseLu<T> {
             return Err(Error::InvalidInput("the pivot threshold must be between 0 and 1".into()));
         }
         pool::run(n >= POOL_MIN_N, || {
+            let symmetry = symmetry(n, colptr, rowidx, values, opts.tolerance());
+            let copy = || (colptr.to_vec(), rowidx.to_vec(), values.to_vec());
+            if let Some(unpaired) = &symmetry.unpaired {
+                let graph = Graph::from_symmetric(n, colptr, rowidx, unpaired);
+                let sym = Arc::new(Symbolic::analyze(graph, opts.ordering));
+                return Self::numeric(n, opts, None, sym, copy().into(), Rows::Compared(symmetry));
+            }
             let csr = flip(n, colptr, rowidx, values);
             let perm = if opts.ordering == Ordering::Natural {
                 None
@@ -155,10 +192,11 @@ impl<T: Scalar> SparseLu<T> {
             };
             let (csc, csr) = match &perm {
                 Some(p) => permuted(n, p, &csr),
-                None => ((colptr.to_vec(), rowidx.to_vec(), values.to_vec()), csr),
+                None => (copy(), csr),
             };
-            let sym = Arc::new(Symbolic::analyze(n, &csc.0, &csc.1, opts.ordering));
-            Self::numeric(n, opts, perm, sym, Arc::new(csc.0), Arc::new(csc.1), csc.2, &csr)
+            let graph = Graph::from_both(n, &csc.0, &csc.1, &csr.0, &csr.1);
+            let sym = Arc::new(Symbolic::analyze(graph, opts.ordering));
+            Self::numeric(n, opts, perm, sym, csc.into(), Rows::Own(csr))
         })
     }
 
@@ -168,42 +206,62 @@ impl<T: Scalar> SparseLu<T> {
         let n = self.n;
         validate(n, colptr, rowidx, values)?;
         pool::run(n >= POOL_MIN_N, || {
-            let csr = flip(n, colptr, rowidx, values);
-            let (csc, csr) = match &self.row_perm {
-                Some(p) => permuted(n, p, &csr),
-                None => ((colptr.to_vec(), rowidx.to_vec(), values.to_vec()), csr),
+            let different = || Err(Error::InvalidInput("the matrix has a different sparsity pattern".into()));
+            let Some(p) = &self.row_perm else {
+                if *colptr != **self.ptr || *rowidx != **self.idx {
+                    return different();
+                }
+                let symmetry = symmetry(n, colptr, rowidx, values, self.opts.tolerance());
+                let rows = match symmetry.unpaired {
+                    Some(_) => Rows::Compared(symmetry),
+                    None => Rows::Own(flip(n, colptr, rowidx, values)),
+                };
+                let a = Columns { ptr: self.ptr.clone(), idx: self.idx.clone(), vals: values.to_vec() };
+                return Self::numeric(n, self.opts, None, self.lu.sym.clone(), a, rows);
             };
+            let (csc, csr) = permuted(n, p, &flip(n, colptr, rowidx, values));
             if csc.0 != *self.ptr || csc.1 != *self.idx {
-                return Err(Error::InvalidInput("the matrix has a different sparsity pattern".into()));
+                return different();
             }
-            let (ptr, idx) = (self.ptr.clone(), self.idx.clone());
-            Self::numeric(n, self.opts, self.row_perm.clone(), self.lu.sym.clone(), ptr, idx, csc.2, &csr)
+            let a = Columns { ptr: self.ptr.clone(), idx: self.idx.clone(), vals: csc.2 };
+            Self::numeric(n, self.opts, self.row_perm.clone(), self.lu.sym.clone(), a, Rows::Own(csr))
         })
     }
 
     fn numeric(
-        n: usize, opts: Options, row_perm: Option<Arc<Vec<usize>>>, sym: Arc<Symbolic>,
-        ptr: Arc<Vec<usize>>, idx: Arc<Vec<usize>>, vals: Vec<T>, csr: &Csc<T>,
+        n: usize, opts: Options, row_perm: Option<Arc<Vec<usize>>>, sym: Arc<Symbolic>, a: Columns<T>, rows: Rows<T>,
     ) -> Result<Self, Error> {
-        let scaling = if opts.equilibrate { equilibrate::scaling(n, &ptr, &idx, &vals) } else { None };
-        let factor = |thresh: f64, scaling: Option<&(Vec<f64>, Vec<f64>)>, symmetric: bool| {
-            LuFactor::factor(sym.clone(), &ptr, &idx, &vals, &csr.0, &csr.1, &csr.2, thresh, scaling, symmetric)
+        let Columns { ptr, idx, vals } = a;
+        let symmetric = match &rows {
+            Rows::Compared(symmetry) => symmetry.values,
+            Rows::Own((rp, ri, rv)) => {
+                opts.tolerance().is_some_and(|tol| mirror::is_symmetric(n, &ptr, &idx, &vals, rp, ri, rv, tol))
+            }
         };
-        // a threshold of 1 asks for the largest entry of the column as pivot
-        let symmetric = opts.diag_pivot_threshold < 1.0
-            && opts.symmetry_tolerance.is_some_and(|tol| {
-                ldlt::is_symmetric(n, &ptr, &idx, &vals, &csr.0, &csr.1, &csr.2, tol)
-            });
         if symmetric {
-            // the same factors for rows and columns, also if rounding made
-            // them different
-            let scaling = scaling.as_ref().map(|(r, _)| (r.clone(), r.clone()));
-            match factor(opts.diag_pivot_threshold, scaling.as_ref(), true) {
+            let scaling = if opts.equilibrate { equilibrate::symmetric_scaling(n, &ptr, &idx, &vals) } else { None };
+            let thresh = opts.diag_pivot_threshold;
+            match LuFactor::factor_symmetric(sym.clone(), &ptr, &idx, &vals, thresh, scaling.as_deref()) {
                 Err(Error::Singular) => {} // or not suited: try LU
                 r => return Ok(SparseLu { n, opts, row_perm, ptr, idx, vals, lu: r? }),
             }
         }
-        let factor = |thresh: f64| factor(thresh, scaling.as_ref(), false);
+        let scaling = if opts.equilibrate { equilibrate::scaling(n, &ptr, &idx, &vals) } else { None };
+        let (mirrored, flipped);
+        let (rp, ri, rv) = match &rows {
+            Rows::Own((rp, ri, rv)) => (&rp[..], &ri[..], &rv[..]),
+            Rows::Compared(Symmetry { unpaired: Some(u), .. }) if u.is_empty() => {
+                mirrored = mirror::transposed_values(n, &ptr, &idx, &vals);
+                (&ptr[..], &idx[..], &mirrored[..])
+            }
+            Rows::Compared(_) => {
+                flipped = flip(n, &ptr, &idx, &vals);
+                (&flipped.0[..], &flipped.1[..], &flipped.2[..])
+            }
+        };
+        let factor = |thresh: f64| {
+            LuFactor::factor(sym.clone(), &ptr, &idx, &vals, rp, ri, rv, thresh, scaling.as_ref())
+        };
         let lu = match factor(opts.diag_pivot_threshold) {
             // small pivots accepted for the sake of sparsity may have let a
             // later one underflow: take the largest before giving up
