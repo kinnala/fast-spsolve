@@ -23,8 +23,7 @@ bitwise identical for any number of threads. It was extracted from
 
 ## Installation
 
-From a checkout, with a [Rust toolchain](https://rustup.rs) (1.89 or later) and
-a C compiler (for METIS):
+From a checkout, with a [Rust toolchain](https://rustup.rs) (1.89 or later):
 
 ```
 pip install .
@@ -100,8 +99,8 @@ let lu = SparseLu::new(3, &colptr, &rowidx, &values, Options::default())?;
 let x = lu.solve(&[5.0, 8.0, 8.0], Trans::No)?;
 ```
 
-`f64` and `Complex64` are supported. Cargo features: `parallel` (rayon) and
-`metis` are on by default, `python` builds the extension module.
+`f64` and `Complex64` are supported. Cargo features: `parallel` (rayon) is
+on by default, `python` builds the extension module.
 
 ## Performance
 
@@ -135,7 +134,7 @@ very sparse, such as tridiagonal ones, SuperLU can be faster.
 1. If diagonal entries are missing and the pattern is far from symmetric, the
    rows are permuted to put large entries on the diagonal (`matching.rs`).
 2. The pattern of A + Aᵀ is ordered by approximate minimum degree or nested
-   dissection (`amd.rs`, `symbolic.rs`), and the tree of supernodes is built.
+   dissection (`amd.rs`, `symbolic.rs`, `metis/`), and the tree of supernodes is built.
 3. Factors for scaling the rows and columns are computed (`equilibrate.rs`).
    They only affect the choice of pivots.
 4. The fronts are factorized along the tree, in parallel (`tree.rs`, `lu.rs`).
@@ -160,23 +159,18 @@ builds wheels when started by hand or for a tag `v*`, and publishes nothing.
 
 ## License
 
-fast-spsolve is distributed under the [BSD 3-Clause License](LICENSE).
+fast-spsolve is distributed under the [BSD 3-Clause License](LICENSE), except for
+the files in `src/metis/`, which are under the
+[Apache License 2.0](LICENSES/Apache-2.0.txt).
 
-It contains code from other projects, under their own licenses:
+It contains code from other projects:
 
 | Project | Used for | License |
 |---|---|---|
+| [METIS](https://github.com/KarypisLab/METIS) (George Karypis; Regents of the University of Minnesota) | nested dissection ordering; `src/metis/` is a translation of a part of it to Rust, with changes | [Apache-2.0](LICENSES/METIS-LICENSE.txt) |
 | [SuiteSparse AMD](https://github.com/DrTimothyAldenDavis/SuiteSparse) (T. A. Davis, P. R. Amestoy, I. S. Duff) | minimum degree ordering; `src/amd.rs` is a port | [BSD-3-Clause](LICENSES/SuiteSparse-AMD-BSD-3-Clause.txt) |
 | [faer](https://codeberg.org/sarah-quinones/faer) (sarah quiñones el kazdadi) | its Rust version of AMD, from which `src/amd.rs` was ported | [MIT](LICENSES/faer-MIT.txt) |
-| [METIS](https://github.com/KarypisLab/METIS) (Regents of the University of Minnesota) | nested dissection ordering, compiled in | [Apache-2.0](LICENSES/METIS-LICENSE.txt) |
-| [GKlib](https://github.com/KarypisLab/GKlib) (Regents of the University of Minnesota) | support library of METIS, compiled in | [Apache-2.0](LICENSES/GKlib-LICENSE.txt) |
-| [GNU C Library](https://www.gnu.org/software/libc/) (Free Software Foundation) | sorting routine that GKlib adapted (`gk_mksort.h`), compiled in with METIS | [LGPL-2.1-or-later](LICENSES/LGPL-2.1.txt) |
-| Rust crates, among them [rayon](https://github.com/rayon-rs/rayon), [PyO3](https://github.com/PyO3/pyo3), [rust-numpy](https://github.com/PyO3/rust-numpy), [num-complex](https://github.com/rust-num/num-complex) and [metis-sys](https://github.com/LIHPC-Computational-Geometry/metis-rs) | threads, Python bindings, complex numbers, building METIS | MIT, Apache-2.0 or BSD-2-Clause, [listed here](LICENSES/rust-crates.txt) |
-
-The source code of METIS and GKlib is not in this repository, but comes with the
-crate metis-sys. To use a modified version, replace that crate and build the
-package from source. Without the Cargo feature `metis`, neither of them is
-compiled in, and nothing under the LGPL either.
+| Rust crates, among them [rayon](https://github.com/rayon-rs/rayon), [PyO3](https://github.com/PyO3/pyo3), [rust-numpy](https://github.com/PyO3/rust-numpy) and [num-complex](https://github.com/rust-num/num-complex) | threads, Python bindings, complex numbers | MIT, Apache-2.0 or BSD-2-Clause, [listed here](LICENSES/rust-crates.txt) |
 
 NumPy and SciPy (BSD-3-Clause) are required but not included. The benchmarks can
 use rslab, PARDISO (through pypardiso), and CHOLMOD (through scikit-sparse), if

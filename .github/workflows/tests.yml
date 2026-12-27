@@ -35,7 +35,7 @@ jobs:
             deps: "numpy==1.23.5 scipy==1.8.1"
           - os: ubuntu-latest
             python: "3.13"
-            name: ", single-threaded, no METIS"
+            name: ", single-threaded"
             build-args: "--no-default-features"
           - os: ubuntu-latest
             python: "3.13"

@@ -32,6 +32,7 @@ mod kernels;
 mod ldlt;
 mod lu;
 mod matching;
+mod metis;
 mod pool;
 #[cfg(feature = "python")]
 mod python;

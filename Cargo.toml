@@ -2,7 +2,8 @@
 name = "fast-spsolve"
 version = "0.1.0"
 edition = "2021"
-license = "BSD-3-Clause"
+# src/metis is under Apache-2.0, src/amd.rs also under MIT
+license = "BSD-3-Clause AND Apache-2.0 AND MIT"
 repository = "https://github.com/kinnala/fast-spsolve"
 rust-version = "1.89"
 description = "Fast sparse LU solver without BLAS; the engine of a faster drop-in replacement for scipy.sparse.linalg.spsolve"
@@ -14,17 +15,14 @@ name = "fast_spsolve"
 crate-type = ["cdylib", "rlib"]
 
 [features]
-default = ["parallel", "metis"]
+default = ["parallel"]
 # multithreaded factorization with rayon (compiled out on Emscripten)
 parallel = ["dep:rayon"]
-# METIS nested dissection (C code, compiled from source by metis-sys)
-metis = ["dep:metis-sys"]
 # the Python extension module; switched on by maturin, see pyproject.toml
 python = ["dep:pyo3", "dep:numpy"]
 
 [dependencies]
 num-complex = "0.4"
-metis-sys = { version = "0.3", optional = true }
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py310"], optional = true }
 numpy = { version = "0.30", optional = true }
 

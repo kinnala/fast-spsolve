@@ -333,58 +333,15 @@ pub fn compress(g: &Graph) -> (Cow<'_, Graph>, Vec<Vec<usize>>) {
     (Cow::Owned(Graph { n: m, xadj, adj }), members)
 }
 
-/// METIS multilevel nested dissection (METIS_NodeND) on the compressed graph,
-/// with merged-vertex counts as vertex weights; `perm[new] = old`.
-#[cfg(feature = "metis")]
+/// The port of METIS (`metis/`) on the compressed graph, with merged-vertex
+/// counts as vertex weights; `perm[new] = old`.
 fn metis_compressed(n0: usize, g: &Graph, members: &[Vec<usize>]) -> Option<Vec<usize>> {
-    use metis_sys as m;
-    let n = g.n;
-    if n == 0 {
-        return Some(vec![]);
-    }
-    if g.adj.is_empty() {
-        return Some((0..n0).collect());
-    }
-    if g.adj.len() > m::idx_t::MAX as usize {
-        return None; // too large for METIS's integers
-    }
-    let mut nv = n as m::idx_t;
-    let mut xadj: Vec<m::idx_t> = g.xadj.iter().map(|&v| v as m::idx_t).collect();
-    let mut adj: Vec<m::idx_t> = g.adj.iter().map(|&v| v as m::idx_t).collect();
-    let mut vwgt: Vec<m::idx_t> = members.iter().map(|mm| mm.len() as m::idx_t).collect();
-    let weighted = vwgt.iter().any(|&w| w != 1);
-    let mut opts = [0 as m::idx_t; m::METIS_NOPTIONS as usize];
-    let mut perm = vec![0 as m::idx_t; n];
-    let mut iperm = vec![0 as m::idx_t; n];
-    let status = unsafe {
-        m::METIS_SetDefaultOptions(opts.as_mut_ptr());
-        opts[m::moptions_et_METIS_OPTION_SEED as usize] = 42;
-        // one refinement pass instead of ten: up to 30 % faster, and the
-        // orderings are about as good
-        opts[m::moptions_et_METIS_OPTION_NITER as usize] = 1;
-        m::METIS_NodeND(
-            &mut nv,
-            xadj.as_mut_ptr(),
-            adj.as_mut_ptr(),
-            if weighted { vwgt.as_mut_ptr() } else { std::ptr::null_mut() },
-            opts.as_mut_ptr(),
-            perm.as_mut_ptr(),
-            iperm.as_mut_ptr(),
-        )
-    };
-    if status != m::rstatus_et_METIS_OK {
-        return None;
-    }
+    let order = super::metis::order(&g.xadj, &g.adj, members.iter().map(|m| m.len()))?;
     let mut out = Vec::with_capacity(n0);
-    for c in perm {
-        out.extend_from_slice(&members[c as usize]);
+    for c in order {
+        out.extend_from_slice(&members[c]);
     }
     Some(out)
-}
-
-#[cfg(not(feature = "metis"))]
-fn metis_compressed(_n0: usize, _g: &Graph, _m: &[Vec<usize>]) -> Option<Vec<usize>> {
-    None
 }
 
 /// Matrices up to this order are always ordered by AMD.
@@ -393,10 +350,10 @@ const SMALL: usize = 3000;
 /// Nested dissection and METIS pay off when the factorization time they save
 /// exceeds their own run time, which grows with the number of edges of the
 /// compressed graph. They are run if the best ordering so far needs more than
-/// ND_K or METIS_K operations per edge. The limits were chosen on 56 matrices,
-/// mostly finite elements, where 2D problems need up to 7e3 operations per edge
-/// with AMD and 3D problems from 2.5e4 (n > 20 000). Anything from 7.5e3 to
-/// 1.3e4 for ND_K and from 1.8e4 for METIS_K works about equally well there.
+/// ND_K or METIS_K operations per edge. Matrices of 2D finite element problems
+/// need up to 7e3 operations per edge with AMD, and those of 3D problems from
+/// 2.5e4 (n > 20 000). The simple dissection is quick and the best one for
+/// regular grids, METIS for most other meshes.
 #[cfg(not(target_family = "wasm"))]
 const ND_K: f64 = 1e4;
 #[cfg(not(target_family = "wasm"))]
@@ -652,7 +609,7 @@ pub enum Ordering {
     Amd,
     /// nested dissection with breadth-first-search separators
     NestedDissection,
-    /// METIS nested dissection (`NestedDissection` without the `metis` feature)
+    /// multilevel nested dissection, ported from METIS
     Metis,
     /// the given order, up to an equivalent postorder
     Natural,
