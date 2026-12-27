@@ -18,7 +18,6 @@ _ORDERINGS = {
     "MMD_AT_PLUS_A": "amd",
     "NATURAL": "natural",
     "AMD": "amd",
-    "ND": "nd",
     "METIS": "metis",
 }
 
@@ -270,7 +269,7 @@ def splu(A, permc_spec=None, diag_pivot_thresh=None, relax=None, panel_size=None
     permc_spec : str, optional
         The fill-reducing ordering. ``'NATURAL'`` keeps the given order (up to
         an equivalent one); ``'AMD'`` or SciPy's ``'MMD_AT_PLUS_A'`` is
-        approximate minimum degree; ``'ND'`` and ``'METIS'`` are nested
+        approximate minimum degree; ``'METIS'`` is nested
         dissection. By default, and for ``'COLAMD'`` and ``'MMD_ATA'``, the
         ordering with the least predicted work is chosen.
     diag_pivot_thresh : float, optional

@@ -45,7 +45,7 @@ impl<T: Scalar> Csc<T> {
 }
 
 fn check<T: Scalar>(a: &Csc<T>, x: &[T]) {
-    for ordering in [Ordering::Auto, Ordering::Amd, Ordering::NestedDissection, Ordering::Metis, Ordering::Natural] {
+    for ordering in [Ordering::Auto, Ordering::Amd, Ordering::Metis, Ordering::Natural] {
         for diag_pivot_threshold in [0.01, 1.0] {
             let lu = a.lu(Options { ordering, diag_pivot_threshold, ..Default::default() }).unwrap();
             for trans in [Trans::No, Trans::Transpose, Trans::Conjugate] {

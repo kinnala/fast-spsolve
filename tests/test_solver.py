@@ -191,9 +191,9 @@ def test_after_fork():
 
 
 def test_automatic_ordering():
-    """AMD where it is good enough; nested dissection or METIS in 3D."""
+    """AMD where it is good enough; METIS in 3D."""
     assert fast_spsolve.splu(sp.csc_array(grid(110))).info["ordering"] == "amd"
-    assert fast_spsolve.splu(sp.csc_array(grid(24, 3))).info["ordering"] != "amd"
+    assert fast_spsolve.splu(sp.csc_array(grid(34, 3))).info["ordering"] == "metis"
 
 
 @pytest.mark.parametrize("dtype", [float, complex])

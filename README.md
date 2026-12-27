@@ -58,9 +58,9 @@ limits the number of threads.
 
 Arguments, types, warnings and exceptions follow SciPy. These things differ:
 
-* `permc_spec` also accepts `'AMD'`, `'ND'` and `'METIS'`. The default, and
-  SciPy's `'COLAMD'` and `'MMD_ATA'`, choose the ordering with the least
-  predicted work.
+* `permc_spec` also accepts `'AMD'` and `'METIS'` (nested dissection). The
+  default, and SciPy's `'COLAMD'` and `'MMD_ATA'`, choose the ordering with the
+  least predicted work.
 * `diag_pivot_thresh` defaults to 0.01, which favours sparse factors over the
   largest pivots. Solutions are corrected by iterative refinement (switched off
   by `options=dict(IterRefine='NOREFINE')`), but the product `L @ U` can be a few
@@ -115,8 +115,8 @@ same machine (WebAssembly, one thread).
 | 2D, complex | 40 000 | **0.12** | 0.26 | **0.26** | 0.89 |
 | 2D, rows shuffled | 40 000 | **0.11** | 0.29 | **0.20** | 0.48 |
 
-`benchmarks/solvers.py` compares with rslab and PARDISO on ten problems, eight of
-them from finite elements, and prints a Markdown table. All solvers compute an
+`benchmarks/solvers.py` compares with rslab and PARDISO on fourteen problems, twelve
+of them from finite elements, and prints a Markdown table. All solvers compute an
 LU factorization there; `--solvers fast-spsolve fast-auto rslab rslab-auto` adds
 the methods that fast-spsolve and rslab choose by themselves.
 
@@ -134,7 +134,9 @@ very sparse, such as tridiagonal ones, SuperLU can be faster.
 1. If diagonal entries are missing and the pattern is far from symmetric, the
    rows are permuted to put large entries on the diagonal (`matching.rs`).
 2. The pattern of A + Aᵀ is ordered by approximate minimum degree or nested
-   dissection (`amd.rs`, `symbolic.rs`, `metis/`), and the tree of supernodes is built.
+   dissection (`amd.rs`, `symbolic.rs`, `metis/`), and the tree of supernodes is
+   built. Nested dissection is tried if the factorization is expensive with the
+   minimum degree ordering, compared to the time the dissection takes.
 3. Factors for scaling the rows and columns are computed (`equilibrate.rs`).
    They only affect the choice of pivots.
 4. The fronts are factorized along the tree, in parallel (`tree.rs`, `lu.rs`).
