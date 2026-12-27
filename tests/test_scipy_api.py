@@ -104,7 +104,7 @@ def test_splu_solve(dtype, trans, shape):
 
 
 @pytest.mark.parametrize("dtype", DTYPES)
-@pytest.mark.parametrize("spec", [None, "COLAMD", "MMD_AT_PLUS_A", "MMD_ATA", "NATURAL", "AMD", "ND", "METIS"])
+@pytest.mark.parametrize("spec", [None, "COLAMD", "MMD_AT_PLUS_A", "MMD_ATA", "NATURAL", "AMD", "METIS"])
 @pytest.mark.parametrize("shuffled", [False, True])
 def test_factors(dtype, spec, shuffled):
     """Pr A Pc = L U, with the permutation matrices of SciPy's documentation."""

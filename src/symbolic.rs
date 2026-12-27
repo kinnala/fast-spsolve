@@ -95,64 +95,68 @@ pub(crate) fn etree(g: &Graph, order: &[usize], pos: &[usize]) -> Vec<usize> {
 }
 
 /// Number of entries in every column of L, diagonal included, in nearly linear
-/// time (Gilbert, Ng and Peyton 1994; the formulation of `cs_counts` in Davis,
-/// Direct Methods for Sparse Linear Systems, 2006).
+/// time.
 ///
-/// Row i of L is a subtree of the elimination tree with root i. An unknown j is
-/// a leaf of it if it is the first one of its own subtree with an entry in row
-/// i. The leaves, and where the paths from them to i meet, are counted with
-/// signs in `count`; sums over subtrees then give the column counts.
+/// Row i of L is the union of the paths in the elimination tree from the
+/// entries of row i of A up to i. Number the unknowns in postorder and take the
+/// entries a < b < ... < i of the row. Add one at each of them, and subtract one
+/// where the paths from two consecutive ones meet, and one at the parent of i.
+/// Then the sum over the subtree of any j is one if j is on a path, and zero
+/// otherwise: the subtree holds consecutive entries of the row, and one meeting
+/// point less than entries. So the sums over all rows are the column counts.
+/// (Counting with such signs is due to Gilbert, Ng and Peyton, 1994.)
 pub fn col_counts(g: &Graph, order: &[usize], pos: &[usize], parent: &[usize]) -> Vec<usize> {
     let n = g.n;
     let post = postorder(parent);
-    let mut first = vec![NONE; n]; // first descendant, as a postorder number
-    let mut count = vec![0isize; n];
+    let mut number = vec![0; n]; // in postorder
     for (k, &j) in post.iter().enumerate() {
-        count[j] = isize::from(first[j] == NONE); // a leaf of the tree
-        let mut i = j;
-        while i != NONE && first[i] == NONE {
-            first[i] = k;
-            i = parent[i];
-        }
+        number[j] = k;
     }
-    let mut seen = vec![0usize; n]; // 1 + largest `first` of a leaf in row i
-    let mut prev_leaf = vec![NONE; n];
-    let mut anc: Vec<usize> = (0..n).collect(); // with path compression
-    for &j in &post {
-        if parent[j] != NONE {
-            count[parent[j]] -= 1;
-        }
-        for &u in g.nbrs(order[j]) {
-            let i = pos[u];
-            if i <= j || first[j] < seen[i] {
-                continue;
-            }
-            seen[i] = first[j] + 1;
-            count[j] += 1;
-            let prev = std::mem::replace(&mut prev_leaf[i], j);
-            if prev != NONE {
-                // least common ancestor of the two leaves
-                let mut q = prev;
-                while q != anc[q] {
-                    q = anc[q];
+    // From here on, all indices are postorder numbers. `up` starts as the parent
+    // and is moved to higher ancestors when nothing below them is asked for.
+    let mut up: Vec<usize> = post.iter().map(|&j| if parent[j] == NONE { NONE } else { number[parent[j]] }).collect();
+    let above = up.clone();
+    let mut sum = vec![0isize; n];
+    let mut last = vec![NONE; n]; // the previous entry of every row
+    for k in 0..n {
+        // The paths from a < k and from k meet at the lowest ancestor of a that
+        // is not below k. As k only grows, pointers may skip everything below.
+        let mut meet = |mut a: usize| {
+            while a < k {
+                let b = up[a];
+                if b < k {
+                    up[a] = up[b];
                 }
-                let mut v = prev;
-                while v != q {
-                    v = std::mem::replace(&mut anc[v], q);
+                a = b;
+            }
+            a
+        };
+        sum[k] += 1; // the diagonal entry, the last one of row k
+        if last[k] != NONE {
+            sum[meet(last[k])] -= 1;
+        }
+        if above[k] != NONE {
+            sum[above[k]] -= 1;
+        }
+        for &u in g.nbrs(order[post[k]]) {
+            let i = number[pos[u]];
+            if i > k {
+                sum[k] += 1;
+                if last[i] != NONE {
+                    sum[meet(last[i])] -= 1;
                 }
-                count[q] -= 1;
+                last[i] = k;
             }
         }
-        if parent[j] != NONE {
-            anc[j] = parent[j];
+    }
+    let mut counts = vec![0; n];
+    for k in 0..n {
+        counts[post[k]] = sum[k] as usize;
+        if above[k] != NONE {
+            sum[above[k]] += sum[k];
         }
     }
-    for j in 0..n {
-        if parent[j] != NONE {
-            count[parent[j]] += count[j]; // children come before their parents
-        }
-    }
-    count.into_iter().map(|c| c as usize).collect()
+    counts
 }
 
 fn flops_of(counts: &[usize]) -> f64 {
@@ -329,312 +333,36 @@ pub fn compress(g: &Graph) -> (Cow<'_, Graph>, Vec<Vec<usize>>) {
     (Cow::Owned(Graph { n: m, xadj, adj }), members)
 }
 
-/// METIS multilevel nested dissection (METIS_NodeND) on the compressed graph,
-/// with merged-vertex counts as vertex weights; `perm[new] = old`.
-#[cfg(feature = "metis")]
+/// The port of METIS (`metis/`) on the compressed graph, with merged-vertex
+/// counts as vertex weights; `perm[new] = old`.
 fn metis_compressed(n0: usize, g: &Graph, members: &[Vec<usize>]) -> Option<Vec<usize>> {
-    use metis_sys as m;
-    let n = g.n;
-    if n == 0 {
-        return Some(vec![]);
-    }
-    if g.adj.is_empty() {
-        return Some((0..n0).collect());
-    }
-    if g.adj.len() > m::idx_t::MAX as usize {
-        return None; // too large for METIS's integers
-    }
-    let mut nv = n as m::idx_t;
-    let mut xadj: Vec<m::idx_t> = g.xadj.iter().map(|&v| v as m::idx_t).collect();
-    let mut adj: Vec<m::idx_t> = g.adj.iter().map(|&v| v as m::idx_t).collect();
-    let mut vwgt: Vec<m::idx_t> = members.iter().map(|mm| mm.len() as m::idx_t).collect();
-    let weighted = vwgt.iter().any(|&w| w != 1);
-    let mut opts = [0 as m::idx_t; m::METIS_NOPTIONS as usize];
-    let mut perm = vec![0 as m::idx_t; n];
-    let mut iperm = vec![0 as m::idx_t; n];
-    let status = unsafe {
-        m::METIS_SetDefaultOptions(opts.as_mut_ptr());
-        opts[m::moptions_et_METIS_OPTION_SEED as usize] = 42;
-        // one refinement pass instead of ten: up to 30 % faster, and the
-        // orderings are about as good
-        opts[m::moptions_et_METIS_OPTION_NITER as usize] = 1;
-        m::METIS_NodeND(
-            &mut nv,
-            xadj.as_mut_ptr(),
-            adj.as_mut_ptr(),
-            if weighted { vwgt.as_mut_ptr() } else { std::ptr::null_mut() },
-            opts.as_mut_ptr(),
-            perm.as_mut_ptr(),
-            iperm.as_mut_ptr(),
-        )
-    };
-    if status != m::rstatus_et_METIS_OK {
-        return None;
-    }
+    let order = super::metis::order(&g.xadj, &g.adj, members.iter().map(|m| m.len()))?;
     let mut out = Vec::with_capacity(n0);
-    for c in perm {
-        out.extend_from_slice(&members[c as usize]);
+    for c in order {
+        out.extend_from_slice(&members[c]);
     }
     Some(out)
-}
-
-#[cfg(not(feature = "metis"))]
-fn metis_compressed(_n0: usize, _g: &Graph, _m: &[Vec<usize>]) -> Option<Vec<usize>> {
-    None
 }
 
 /// Matrices up to this order are always ordered by AMD.
 const SMALL: usize = 3000;
 
-/// Nested dissection and METIS pay off when the factorization time they save
-/// exceeds their own run time, which grows with the number of edges of the
-/// compressed graph. They are run if the best ordering so far needs more than
-/// ND_K or METIS_K operations per edge. The limits were chosen on 56 matrices,
-/// mostly finite elements, where 2D problems need up to 7e3 operations per edge
-/// with AMD and 3D problems from 2.5e4 (n > 20 000). Anything from 7.5e3 to
-/// 1.3e4 for ND_K and from 1.8e4 for METIS_K works about equally well there.
+/// METIS pays off when the factorization time it saves exceeds its own run
+/// time. That is proportional to e + METIS_VERTEX * n for a compressed graph
+/// with n vertices and e entries in its adjacency lists. It is run if the
+/// factorization needs more than METIS_K operations per unit of this with AMD.
+///
+/// Chosen on 75 matrices, on one and two threads: 2D and 3D finite elements of
+/// low and high order, structured and not, slabs, beams, grids and others. Any
+/// limit from 3.3e3 to 4.9e3 is about equally good. The 2D problems with up to
+/// 400 000 unknowns stay below 2e3, and the break-even point in 3D is between
+/// 3500 and 36 000 unknowns, depending on the element.
 #[cfg(not(target_family = "wasm"))]
-const ND_K: f64 = 1e4;
-#[cfg(not(target_family = "wasm"))]
-const METIS_K: f64 = 3.75e4;
+const METIS_K: f64 = 4e3;
 /// In WebAssembly the factorization is about three times slower in relation.
 #[cfg(target_family = "wasm")]
-const ND_K: f64 = 3.3e3;
-#[cfg(target_family = "wasm")]
-const METIS_K: f64 = 1.25e4;
-
-/// Nested dissection with BFS level-structure separators on the compressed
-/// graph (vertex weights = merged dofs); small leaves kept in BFS order.
-fn nd_compressed(n0: usize, g: &Graph, members: &[Vec<usize>]) -> Vec<usize> {
-    let prof = std::env::var("FAST_SPSOLVE_PROFILE").is_ok();
-    let t = std::time::Instant::now();
-    let g0n = n0;
-    let wt: Vec<usize> = members.iter().map(|m| m.len()).collect();
-    let corder = nd_weighted(g, &wt);
-    if prof {
-        eprintln!("    nd_weighted: {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
-    }
-    let mut out = Vec::with_capacity(g0n);
-    for c in corder {
-        out.extend_from_slice(&members[c]);
-    }
-    out
-}
-
-fn nd_weighted(g: &Graph, wt: &[usize]) -> Vec<usize> {
-    /// subsets this small are not dissected further
-    const LEAF: usize = 16;
-    /// subsets smaller than this start their sweep at a given seed
-    const SEEDED_BELOW: usize = 1024;
-    let n = g.n;
-    let mut out = vec![NONE; n];
-    let mut label = vec![NONE; n];
-    let mut level = vec![NONE; n];
-    let mut next_id = 0usize;
-    let mut stack: Vec<(Vec<usize>, usize, usize)> = vec![((0..n).collect(), 0, NONE)];
-    let mut queue: Vec<usize> = Vec::with_capacity(n);
-    let mut insep = vec![false; n];
-    while let Some((verts, lo, seed)) = stack.pop() {
-        if verts.len() <= LEAF {
-            for (k, &v) in verts.iter().enumerate() {
-                out[lo + k] = v;
-            }
-            continue;
-        }
-        let id = next_id;
-        next_id += 1;
-        for &v in &verts {
-            label[v] = id;
-        }
-        let bfs = |start: usize, level: &mut [usize], queue: &mut Vec<usize>| -> usize {
-            for &v in &verts {
-                level[v] = NONE;
-            }
-            queue.clear();
-            queue.push(start);
-            level[start] = 0;
-            let mut h = 0;
-            while h < queue.len() {
-                let v = queue[h];
-                h += 1;
-                let lv = level[v] + 1;
-                for &u in g.nbrs(v) {
-                    if label[u] == id && level[u] == NONE {
-                        level[u] = lv;
-                        queue.push(u);
-                    }
-                }
-            }
-            level[*queue.last().unwrap()] + 1
-        };
-        // seeded subsets need one sweep; otherwise two sweeps from an
-        // arbitrary vertex to a far vertex of least degree
-        let first = if seed != NONE && label[seed] == id && verts.len() < SEEDED_BELOW { seed } else { verts[0] };
-        let mut nlev = bfs(first, &mut level, &mut queue);
-        if queue.len() < verts.len() {
-            // order the connected components one after another, all found in
-            // this one pass (a matrix may have a great many of them)
-            let mut at = lo;
-            let mut comp = std::mem::take(&mut queue);
-            let mut rest = verts.iter();
-            loop {
-                if comp.len() <= LEAF {
-                    out[at..at + comp.len()].copy_from_slice(&comp);
-                    at += comp.len();
-                    comp.clear();
-                } else {
-                    let nc = comp.len();
-                    stack.push((std::mem::take(&mut comp), at, NONE));
-                    at += nc;
-                }
-                let Some(&v) = rest.find(|&&v| level[v] == NONE) else { break };
-                level[v] = 0;
-                comp.push(v);
-                let mut h = 0;
-                while h < comp.len() {
-                    for &u in g.nbrs(comp[h]) {
-                        if label[u] == id && level[u] == NONE {
-                            level[u] = 0;
-                            comp.push(u);
-                        }
-                    }
-                    h += 1;
-                }
-            }
-            for &v in &verts {
-                label[v] = NONE;
-            }
-            continue;
-        }
-        if first != seed {
-            let last = level[*queue.last().unwrap()];
-            let start = queue
-                .iter()
-                .rev()
-                .take_while(|&&v| level[v] == last)
-                .min_by_key(|&&v| g.nbrs(v).len())
-                .copied()
-                .unwrap();
-            nlev = bfs(start, &mut level, &mut queue);
-        }
-        let mut size = vec![0usize; nlev];
-        let mut total = 0usize;
-        for &v in &verts {
-            size[level[v]] += wt[v];
-            total += wt[v];
-        }
-        let tf = total as f64;
-        let mut best = (f64::INFINITY, NONE);
-        let mut before = 0usize;
-        for l in 0..nlev {
-            let after = total - before - size[l];
-            if l > 0 && l + 1 < nlev {
-                let (a, b) = (before as f64, after as f64);
-                if a >= 0.2 * tf && b >= 0.2 * tf {
-                    let score = size[l] as f64 * (1.0 + (a - b).abs() / tf);
-                    if score < best.0 {
-                        best = (score, l);
-                    }
-                }
-            }
-            before += size[l];
-        }
-        if best.1 == NONE {
-            let mut acc = 0;
-            for l in 0..nlev {
-                acc += size[l];
-                if acc * 2 >= total {
-                    best.1 = l.clamp(1, nlev.saturating_sub(2).max(1));
-                    break;
-                }
-            }
-        }
-        let sl = best.1;
-        let (mut pa, mut pb, mut sep) = (vec![], vec![], vec![]);
-        for &v in &verts {
-            let l = level[v];
-            if l < sl {
-                pa.push(v);
-            } else if l > sl {
-                pb.push(v);
-            } else if g.nbrs(v).iter().any(|&u| label[u] == id && level[u] == sl + 1) {
-                sep.push(v);
-            } else {
-                pa.push(v);
-            }
-        }
-        // seeds for the children: neighbours of an end of the separator,
-        // found by two sweeps over the (small) separator itself
-        let (mut seed_a, mut seed_b) = (NONE, NONE);
-        if !sep.is_empty() {
-            for &v in &sep {
-                insep[v] = true;
-            }
-            let sweep = |s0: usize, queue: &mut Vec<usize>, level: &mut [usize]| -> usize {
-                for &v in &sep {
-                    level[v] = NONE;
-                }
-                queue.clear();
-                queue.push(s0);
-                level[s0] = 0;
-                let mut h = 0;
-                while h < queue.len() {
-                    let v = queue[h];
-                    h += 1;
-                    for &u in g.nbrs(v) {
-                        if insep[u] && level[u] == NONE {
-                            level[u] = level[v] + 1;
-                            queue.push(u);
-                        }
-                    }
-                }
-                *queue.last().unwrap()
-            };
-            // the BFS levels are no longer needed; reuse `level` for the sweeps
-            let e1 = sweep(sep[0], &mut queue, &mut level);
-            let e = sweep(e1, &mut queue, &mut level);
-            for &v in &sep {
-                insep[v] = false;
-            }
-            // classify neighbours of e by side (label still set, level gone):
-            // mark sides explicitly
-            for &v in &pa {
-                level[v] = 1;
-            }
-            for &v in &pb {
-                level[v] = 2;
-            }
-            for &u in g.nbrs(e) {
-                if label[u] == id {
-                    if level[u] == 1 && seed_a == NONE {
-                        seed_a = u;
-                    } else if level[u] == 2 && seed_b == NONE {
-                        seed_b = u;
-                    }
-                }
-            }
-        }
-        for &v in &verts {
-            label[v] = NONE;
-        }
-        let (na, nb) = (pa.len(), pb.len());
-        for (k, &v) in sep.iter().enumerate() {
-            out[lo + na + nb + k] = v;
-        }
-        if na == 0 || nb == 0 {
-            // degenerate split: order the rest as a leaf
-            let rest: Vec<usize> = pa.into_iter().chain(pb).collect();
-            for (k, &v) in rest.iter().enumerate() {
-                out[lo + k] = v;
-            }
-            continue;
-        }
-        stack.push((pa, lo, seed_a));
-        stack.push((pb, lo + na, seed_b));
-    }
-    out
-}
-
+const METIS_K: f64 = 1.3e3;
+const METIS_VERTEX: f64 = 24.0;
 
 // -------------------------------------------------------------- analysis --
 
@@ -646,9 +374,7 @@ pub enum Ordering {
     Auto,
     /// approximate minimum degree
     Amd,
-    /// nested dissection with breadth-first-search separators
-    NestedDissection,
-    /// METIS nested dissection (`NestedDissection` without the `metis` feature)
+    /// multilevel nested dissection, ported from METIS
     Metis,
     /// the given order, up to an equivalent postorder
     Natural,
@@ -690,8 +416,7 @@ impl Symbolic {
         };
         // Ordering by predicted work, `ordering` overrides this: AMD first,
         // which is quick and the best choice for most 2D problems. Only if its
-        // factors are expensive, as in 3D, nested dissection is worth a try,
-        // and only if the better of the two still is, METIS.
+        // factors are expensive, as in 3D, METIS is worth a try.
         type Cand = (&'static str, Vec<usize>, Option<(Vec<usize>, Vec<usize>)>);
         let mut cands: Vec<Cand> = vec![];
         // adds a candidate and returns its predicted work
@@ -711,12 +436,11 @@ impl Symbolic {
             Ordering::Amd => {
                 add(&mut cands, "amd", amd_order(&g));
             }
-            Ordering::NestedDissection | Ordering::Metis => {
+            Ordering::Metis => {
                 let (gc, members) = compress(&g);
-                let metis = if ordering == Ordering::Metis { metis_compressed(n, &gc, &members) } else { None };
-                match metis {
+                match metis_compressed(n, &gc, &members) {
                     Some(o) => add(&mut cands, "metis", o),
-                    None => add(&mut cands, "nd", nd_compressed(n, &gc, &members)),
+                    None => add(&mut cands, "amd", amd_order(&g)),
                 };
             }
             Ordering::Auto => {
@@ -724,13 +448,10 @@ impl Symbolic {
                 if n > SMALL {
                     let (gc, members) = compress(&g);
                     tick("compress");
-                    let edges = gc.adj.len() as f64;
-                    if amd > ND_K * edges {
-                        let nd = add(&mut cands, "nd", nd_compressed(n, &gc, &members));
-                        if amd.min(nd) > METIS_K * edges {
-                            if let Some(o) = metis_compressed(n, &gc, &members) {
-                                add(&mut cands, "metis", o);
-                            }
+                    let work = gc.adj.len() as f64 + METIS_VERTEX * gc.n as f64;
+                    if amd > METIS_K * work {
+                        if let Some(o) = metis_compressed(n, &gc, &members) {
+                            add(&mut cands, "metis", o);
                         }
                     }
                 }

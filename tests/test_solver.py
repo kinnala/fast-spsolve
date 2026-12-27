@@ -191,9 +191,9 @@ def test_after_fork():
 
 
 def test_automatic_ordering():
-    """AMD where it is good enough; nested dissection or METIS in 3D."""
+    """AMD where it is good enough; METIS in 3D."""
     assert fast_spsolve.splu(sp.csc_array(grid(110))).info["ordering"] == "amd"
-    assert fast_spsolve.splu(sp.csc_array(grid(24, 3))).info["ordering"] != "amd"
+    assert fast_spsolve.splu(sp.csc_array(grid(34, 3))).info["ordering"] == "metis"
 
 
 @pytest.mark.parametrize("dtype", [float, complex])
@@ -362,3 +362,17 @@ def test_symmetric_front_finished_by_lu(n, dtype):
     P = np.empty_like(A)
     P[np.ix_(lu.perm_r, lu.perm_c)] = A
     assert (abs(P - product.toarray()) <= 1e-12 * size).all()
+
+
+def test_same_nested_dissection_for_any_number_of_threads(threads):
+    A = grid(20, 3)
+    A = sp.csc_array(A + A.T)
+    orders = []
+    for k in (1, 2, 5):
+        fast_spsolve.set_num_threads(k)
+        lu = fast_spsolve.splu(A, permc_spec="METIS")
+        assert lu.info["ordering"] == "metis"
+        orders.append(lu.perm_c)
+    np.testing.assert_array_equal(orders[0], orders[1])
+    np.testing.assert_array_equal(orders[0], orders[2])
+    assert lu.nnz < fast_spsolve.splu(A, permc_spec="AMD").nnz

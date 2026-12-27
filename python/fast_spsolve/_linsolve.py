@@ -18,7 +18,6 @@ _ORDERINGS = {
     "MMD_AT_PLUS_A": "amd",
     "NATURAL": "natural",
     "AMD": "amd",
-    "ND": "nd",
     "METIS": "metis",
 }
 
@@ -270,7 +269,7 @@ def splu(A, permc_spec=None, diag_pivot_thresh=None, relax=None, panel_size=None
     permc_spec : str, optional
         The fill-reducing ordering. ``'NATURAL'`` keeps the given order (up to
         an equivalent one); ``'AMD'`` or SciPy's ``'MMD_AT_PLUS_A'`` is
-        approximate minimum degree; ``'ND'`` and ``'METIS'`` are nested
+        approximate minimum degree; ``'METIS'`` is nested
         dissection. By default, and for ``'COLAMD'`` and ``'MMD_ATA'``, the
         ordering with the least predicted work is chosen.
     diag_pivot_thresh : float, optional
@@ -300,9 +299,9 @@ def splu(A, permc_spec=None, diag_pivot_thresh=None, relax=None, panel_size=None
     >>> import numpy as np
     >>> from scipy.sparse import csc_array
     >>> from fast_spsolve import splu
-    >>> A = csc_array([[1., 0., 0.], [5., 0., 2.], [0., -1., 0.]])
-    >>> splu(A).solve(np.array([1., 2., 3.]))
-    array([ 1. , -3. , -1.5])
+    >>> A = csc_array([[2., -1., 0.], [-1., 2., -1.], [0., -1., 2.]])
+    >>> splu(A).solve(np.array([1., 0., 1.]))
+    array([1., 1., 1.])
     """
     A = _csc(A, "splu")
     if A.shape[0] != A.shape[1]:

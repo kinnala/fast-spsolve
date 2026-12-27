@@ -68,7 +68,6 @@ impl Factorization {
         let ordering = match ordering {
             "auto" => Ordering::Auto,
             "amd" => Ordering::Amd,
-            "nd" => Ordering::NestedDissection,
             "metis" => Ordering::Metis,
             "natural" => Ordering::Natural,
             o => return Err(PyValueError::new_err(format!("unknown ordering '{o}'"))),

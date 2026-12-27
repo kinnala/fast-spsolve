@@ -95,6 +95,51 @@ def elasticity_3d(scale):
     return interior(K, basis.get_dofs(lambda x: x[0] == 0).all())
 
 
+@problem("Poisson 2D, P4 triangles")
+def poisson_2d_p4(scale):
+    import skfem as fem
+    from skfem.models.poisson import laplace
+
+    x = points(90, scale)
+    basis = fem.Basis(fem.MeshTri.init_tensor(x, x), fem.ElementTriP4())
+    return interior(laplace.assemble(basis), basis.get_dofs().all())
+
+
+@problem("Linear elasticity 2D, P3 triangles")
+def elasticity_2d_p3(scale):
+    """A cantilever, clamped at one end."""
+    import skfem as fem
+    from skfem.models.elasticity import lame_parameters, linear_elasticity
+
+    mesh = fem.MeshTri.init_tensor(4 * points(160, scale), points(40, scale))
+    basis = fem.Basis(mesh, fem.ElementVector(fem.ElementTriP3()))
+    K = linear_elasticity(*lame_parameters(1.0, 0.3)).assemble(basis)
+    return interior(K, basis.get_dofs(lambda x: x[0] == 0).all())
+
+
+@problem("Poisson 3D, Q2 hexahedra")
+def poisson_3d_q2(scale):
+    import skfem as fem
+    from skfem.models.poisson import laplace
+
+    x = points(16, scale)
+    basis = fem.Basis(fem.MeshHex.init_tensor(x, x, x), fem.ElementHex2())
+    return interior(laplace.assemble(basis), basis.get_dofs().all())
+
+
+@problem("Linear elasticity 3D, P2 tetrahedra")
+def elasticity_3d_p2(scale):
+    """A cantilever, clamped at one end."""
+    import skfem as fem
+    from skfem.models.elasticity import lame_parameters, linear_elasticity
+
+    x = points(6, scale)
+    mesh = fem.MeshTet.init_tensor(4 * points(24, scale), x, x)
+    basis = fem.Basis(mesh, fem.ElementVector(fem.ElementTetP2()))
+    K = linear_elasticity(*lame_parameters(1.0, 0.3)).assemble(basis)
+    return interior(K, basis.get_dofs(lambda x: x[0] == 0).all())
+
+
 @problem("Kirchhoff plate 2D, Morley triangles")
 def plate_2d(scale):
     """Fourth order: the condition number grows like h^-4."""

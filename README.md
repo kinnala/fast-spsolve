@@ -17,14 +17,13 @@ A sparse LU solver for Python and Rust. Its goals:
 The factorization is multifrontal and supernodal, with threshold pivoting and
 delayed pivots, so it also handles saddle-point systems with zero diagonal
 blocks. Symmetric matrices are detected and factorized as LDLᵀ, with about half
-the arithmetic and memory. The solver is multithreaded, and the results are bitwise identical for any
-number of threads. The solver was extracted from
+the arithmetic and memory. The solver is multithreaded, and the results are
+bitwise identical for any number of threads. It was extracted from
 [skfemx](https://github.com/kinnala/skfemx).
 
 ## Installation
 
-From a checkout, with a [Rust toolchain](https://rustup.rs) (1.89 or later) and
-a C compiler (for METIS):
+From a checkout, with a [Rust toolchain](https://rustup.rs) (1.89 or later):
 
 ```
 pip install .
@@ -59,9 +58,9 @@ limits the number of threads.
 
 Arguments, types, warnings and exceptions follow SciPy. These things differ:
 
-* `permc_spec` also accepts `'AMD'`, `'ND'` and `'METIS'`. The default, and
-  SciPy's `'COLAMD'` and `'MMD_ATA'`, choose the ordering with the least
-  predicted work.
+* `permc_spec` also accepts `'AMD'` and `'METIS'` (nested dissection). The
+  default, and SciPy's `'COLAMD'` and `'MMD_ATA'`, choose the ordering with the
+  least predicted work.
 * `diag_pivot_thresh` defaults to 0.01, which favours sparse factors over the
   largest pivots. Solutions are corrected by iterative refinement (switched off
   by `options=dict(IterRefine='NOREFINE')`), but the product `L @ U` can be a few
@@ -100,8 +99,8 @@ let lu = SparseLu::new(3, &colptr, &rowidx, &values, Options::default())?;
 let x = lu.solve(&[5.0, 8.0, 8.0], Trans::No)?;
 ```
 
-`f64` and `Complex64` are supported. Cargo features: `parallel` (rayon) and
-`metis` are on by default, `python` builds the extension module.
+`f64` and `Complex64` are supported. Cargo features: `parallel` (rayon) is
+on by default, `python` builds the extension module.
 
 ## Performance
 
@@ -116,8 +115,8 @@ same machine (WebAssembly, one thread).
 | 2D, complex | 40 000 | **0.12** | 0.26 | **0.26** | 0.89 |
 | 2D, rows shuffled | 40 000 | **0.11** | 0.29 | **0.20** | 0.48 |
 
-`benchmarks/solvers.py` compares with rslab and PARDISO on ten problems, eight of
-them from finite elements, and prints a Markdown table. All solvers compute an
+`benchmarks/solvers.py` compares with rslab and PARDISO on fourteen problems, twelve
+of them from finite elements, and prints a Markdown table. All solvers compute an
 LU factorization there; `--solvers fast-spsolve fast-auto rslab rslab-auto` adds
 the methods that fast-spsolve and rslab choose by themselves.
 
@@ -135,7 +134,9 @@ very sparse, such as tridiagonal ones, SuperLU can be faster.
 1. If diagonal entries are missing and the pattern is far from symmetric, the
    rows are permuted to put large entries on the diagonal (`matching.rs`).
 2. The pattern of A + Aᵀ is ordered by approximate minimum degree or nested
-   dissection (`amd.rs`, `symbolic.rs`), and the tree of supernodes is built.
+   dissection (`amd.rs`, `symbolic.rs`, `metis/`), and the tree of supernodes is
+   built. Nested dissection is tried if the factorization is expensive with the
+   minimum degree ordering, compared to the time the dissection takes.
 3. Factors for scaling the rows and columns are computed (`equilibrate.rs`).
    They only affect the choice of pivots.
 4. The fronts are factorized along the tree, in parallel (`tree.rs`, `lu.rs`).
@@ -160,11 +161,19 @@ builds wheels when started by hand or for a tag `v*`, and publishes nothing.
 
 ## License
 
-**No license has been chosen yet.** Most of the code comes from skfemx, which had
-no license at the time of extraction. One has to be chosen before others may use
-this package. Then add a `LICENSE` file, and `license` to
-`Cargo.toml` and `pyproject.toml`.
+fast-spsolve is distributed under the [BSD 3-Clause License](LICENSE), except for
+the files in `src/metis/`, which are under the
+[Apache License 2.0](LICENSES/Apache-2.0.txt).
 
-Third-party code, with licenses in `LICENSES/`: `src/amd.rs` is a port of the AMD
-module of faer (MIT), itself a port of SuiteSparse AMD (BSD-3-Clause). METIS and
-GKlib (Apache-2.0) are compiled in unless the `metis` feature is off.
+It contains code from other projects:
+
+| Project | Used for | License |
+|---|---|---|
+| [METIS](https://github.com/KarypisLab/METIS) (George Karypis; Regents of the University of Minnesota) | nested dissection ordering; `src/metis/` is a translation of a part of it to Rust, with changes | [Apache-2.0](LICENSES/METIS-LICENSE.txt) |
+| [SuiteSparse AMD](https://github.com/DrTimothyAldenDavis/SuiteSparse) (T. A. Davis, P. R. Amestoy, I. S. Duff) | minimum degree ordering; `src/amd.rs` is a port | [BSD-3-Clause](LICENSES/SuiteSparse-AMD-BSD-3-Clause.txt) |
+| [faer](https://codeberg.org/sarah-quinones/faer) (sarah quiñones el kazdadi) | its Rust version of AMD, from which `src/amd.rs` was ported | [MIT](LICENSES/faer-MIT.txt) |
+| Rust crates, among them [rayon](https://github.com/rayon-rs/rayon), [PyO3](https://github.com/PyO3/pyo3), [rust-numpy](https://github.com/PyO3/rust-numpy) and [num-complex](https://github.com/rust-num/num-complex) | threads, Python bindings, complex numbers | MIT, Apache-2.0 or BSD-2-Clause, [listed here](LICENSES/rust-crates.txt) |
+
+NumPy and SciPy (BSD-3-Clause) are required but not included. The benchmarks can
+use rslab, PARDISO (through pypardiso), and CHOLMOD (through scikit-sparse), if
+these are installed; no code of theirs is used or distributed here.
