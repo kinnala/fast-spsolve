@@ -95,6 +95,8 @@ def test_fill():
         ("poisson_3d", 0.8, "metis", 560),
         ("elasticity_3d", 0.8, "metis", 750),
     ]:
-        lu = fast_spsolve.splu(matrix(name, scale))
+        A = matrix(name, scale).copy()
+        A.eliminate_zeros()  # scikit-fem keeps them since version 13
+        lu = fast_spsolve.splu(A)
         assert lu.info["ordering"] == ordering
         assert lu.nnz < limit * lu.shape[0]
