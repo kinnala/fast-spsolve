@@ -1,0 +1,10 @@
+target/
+dist/
+__pycache__/
+*.so
+*.pyd
+.pytest_cache/
+.venv/
+.wasm/
+dist-wasm/
+node_modules/
