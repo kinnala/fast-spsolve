@@ -101,7 +101,10 @@ def run(number):
         P = np.zeros((n, n), A.dtype)
         P[np.ix_(lu.perm_r, lu.perm_c)] = A.toarray()
         L, U = lu.L.toarray(), lu.U.toarray()
-        assert (abs(P - L @ U) <= 1e-10 * (abs(L) @ abs(U))).all(), f"{where}: factors"
+        # sparse products: the OpenBLAS in NumPy 1.23 multiplies dense matrices
+        # wrongly on some processors
+        LU, size = (lu.L @ lu.U).toarray(), (abs(lu.L) @ abs(lu.U)).toarray()
+        assert (abs(P - LU) <= 1e-10 * size).all(), f"{where}: factors"
         assert not np.triu(L, 1).any() and not np.tril(U, -1).any() and (L.diagonal() == 1).all(), where
         np.testing.assert_array_equal(lu.refactorize(A).solve(b, "H"), x, where)
     except AssertionError:
