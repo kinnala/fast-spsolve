@@ -49,12 +49,12 @@ fn ints(py: Python<'_>, v: Vec<usize>) -> Bound<'_, PyArray1<i64>> {
 
 fn solve<'py, T: Element + Scalar>(
     py: Python<'py>, lu: &SparseLu<T>, b: &Bound<'py, PyAny>, nrhs: usize, trans: Trans,
-) -> PyResult<Bound<'py, PyAny>> {
+) -> PyResult<(Bound<'py, PyAny>, f64)> {
     let b: PyReadonlyArray1<T> = b.extract().map_err(|_| PyTypeError::new_err("wrong type of right-hand side"))?;
     // a copy: other Python threads may write to b while the GIL is released
     let b = b.as_slice()?.to_vec();
-    let x = py.detach(|| lu.solve_many(&b, nrhs, trans)).map_err(err)?;
-    Ok(x.into_pyarray(py).into_any())
+    let (x, error) = py.detach(|| lu.solve_checked(&b, nrhs, trans)).map_err(err)?;
+    Ok((x.into_pyarray(py).into_any(), error))
 }
 
 #[pymethods]
@@ -99,7 +99,10 @@ impl Factorization {
     }
 
     /// Solve for `nrhs` right-hand sides stored one after another.
-    fn solve<'py>(&self, py: Python<'py>, b: &Bound<'py, PyAny>, nrhs: usize, trans: &str) -> PyResult<Bound<'py, PyAny>> {
+    /// The solutions and their largest backward error.
+    fn solve<'py>(
+        &self, py: Python<'py>, b: &Bound<'py, PyAny>, nrhs: usize, trans: &str,
+    ) -> PyResult<(Bound<'py, PyAny>, f64)> {
         let trans = match trans {
             "N" => Trans::No,
             "T" => Trans::Transpose,

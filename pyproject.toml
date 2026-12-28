@@ -22,7 +22,7 @@ classifiers = [
 Repository = "https://github.com/kinnala/fast-spsolve"
 
 [project.optional-dependencies]
-test = ["pytest"]
+test = ["pytest", "scikit-fem"]
 
 [tool.maturin]
 python-source = "python"

@@ -286,30 +286,39 @@ impl<T: Scalar> SparseLu<T> {
 
     /// Solve `nrhs` systems; `b` and the result are n x nrhs, column by column.
     pub fn solve_many(&self, b: &[T], nrhs: usize, trans: Trans) -> Result<Vec<T>, Error> {
+        Ok(self.solve_checked(b, nrhs, trans)?.0)
+    }
+
+    /// Like `solve_many`, and returns also the largest componentwise backward
+    /// error, max_i |b - A x|_i / (|A| |x| + |b|)_i, of the solutions. It is
+    /// large if the matrix is singular up to rounding errors, infinite if a
+    /// solution overflows, and zero if refinement is switched off, as nothing is
+    /// computed then.
+    pub fn solve_checked(&self, b: &[T], nrhs: usize, trans: Trans) -> Result<(Vec<T>, f64), Error> {
         if self.n.checked_mul(nrhs) != Some(b.len()) {
             return Err(Error::InvalidInput("the right-hand sides have the wrong size".into()));
         }
         if b.is_empty() {
-            return Ok(vec![]);
+            return Ok((vec![], 0.0));
         }
         let n = self.n;
         let nb = solve::MAX_BLOCK;
         let mut x = vec![T::ZERO; b.len()];
         let solve = |(x, b): (&mut [T], &[T])| self.solve_columns(b, x, trans);
-        pool::run(self.lu.nnz().saturating_mul(nrhs) > POOL_MIN_SOLVE, || {
+        let error = pool::run(self.lu.nnz().saturating_mul(nrhs) > POOL_MIN_SOLVE, || {
             #[cfg(all(feature = "parallel", not(target_os = "emscripten")))]
             if pool::threads() > 1 {
                 use rayon::prelude::*;
-                x.par_chunks_mut(n * nb).zip(b.par_chunks(n * nb)).for_each(solve);
-                return;
+                return x.par_chunks_mut(n * nb).zip(b.par_chunks(n * nb)).map(solve).reduce(|| 0.0, f64::max);
             }
-            x.chunks_mut(n * nb).zip(b.chunks(n * nb)).for_each(solve);
+            x.chunks_mut(n * nb).zip(b.chunks(n * nb)).map(solve).fold(0.0, f64::max)
         });
-        Ok(x)
+        Ok((x, error))
     }
 
-    /// Solve for all columns of `b` (n x k, column by column) as one block.
-    fn solve_columns(&self, b: &[T], x: &mut [T], trans: Trans) {
+    /// Solve for all columns of `b` (n x k, column by column) as one block, and
+    /// return the largest backward error.
+    fn solve_columns(&self, b: &[T], x: &mut [T], trans: Trans) -> f64 {
         let n = self.n;
         let k = b.len() / n;
         let conj = |v: T| if trans == Trans::Conjugate { v.conj() } else { v };
@@ -323,7 +332,7 @@ impl<T: Scalar> SparseLu<T> {
                 c[i * k + j] = if trans == Trans::No { col[old(i)] } else { conj(col[i]) };
             }
         }
-        let y = self.refined(&c, k, trans != Trans::No);
+        let (y, error) = self.refined(&c, k, trans != Trans::No);
         for (j, col) in x.chunks_exact_mut(n).enumerate() {
             for i in 0..n {
                 let v = y[i * k + j];
@@ -334,6 +343,7 @@ impl<T: Scalar> SparseLu<T> {
                 }
             }
         }
+        error
     }
 
     /// The residuals r = b - B x (or b - B^T x) of k interleaved columns and
@@ -355,13 +365,14 @@ impl<T: Scalar> SparseLu<T> {
     }
 
     /// Solve with B or B^T for k interleaved columns, with iterative refinement
-    /// of the columns that need it.
-    fn refined(&self, b: &[T], k: usize, transposed: bool) -> Vec<T> {
+    /// of the columns that need it. Returns also the largest backward error.
+    fn refined(&self, b: &[T], k: usize, transposed: bool) -> (Vec<T>, f64) {
         let mut x = self.lu.solve_block(b, k, transposed);
         if !self.opts.refine {
-            return x;
+            return (x, 0.0);
         }
         let (mut r, mut berr) = self.residual(b, &x, k, transposed);
+        let mut errors = berr.clone(); // of the columns of x
         // the columns that r, berr belong to
         let mut active: Vec<usize> = (0..k).collect();
         for _ in 0..MAX_REFINE {
@@ -387,6 +398,7 @@ impl<T: Scalar> SparseLu<T> {
                     for i in 0..self.n {
                         x[i * k + col] = x2[i * ka + j];
                     }
+                    errors[col] = berr2[j];
                 }
                 if !better || berr2[j] > 0.5 * berr[j] {
                     berr2[j] = 0.0; // no use in another step
@@ -394,7 +406,13 @@ impl<T: Scalar> SparseLu<T> {
             }
             (r, berr) = (r2, berr2);
         }
-        x
+        for (j, e) in errors.iter_mut().enumerate() {
+            let finite = |v: &[T]| v[j..].iter().step_by(k).all(|v| v.is_finite());
+            if !finite(&x) && finite(b) {
+                *e = f64::INFINITY;
+            }
+        }
+        (x, errors.into_iter().fold(0.0, f64::max))
     }
 
     /// `(row_pos, col_pos)`: entry (i, j) of A is entry

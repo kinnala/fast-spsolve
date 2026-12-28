@@ -7,6 +7,7 @@ import threading
 import numpy as np
 import pytest
 import scipy.sparse as sp
+from scipy.linalg import LinAlgWarning
 
 import fast_spsolve
 
@@ -402,3 +403,92 @@ def test_symmetric_values_in_an_unsymmetric_pattern(threads, share):
         assert backward_error(C, other.solve(b), b) < 1e-11
         results.append(lu.solve(b))
     np.testing.assert_array_equal(*results)
+
+
+@pytest.mark.parametrize("dtype", [float, complex])
+@pytest.mark.parametrize("n,pairs", [(12, 1), (60, 5), (150, 40)])
+def test_symmetric_front_with_some_diagonal_pivots(n, pairs, dtype):
+    """L D L^T whose last pivots are 2 x 2 blocks with a zero diagonal: after
+    the others, no diagonal entries are left to choose from."""
+    rng = np.random.default_rng(n)
+    L = np.tril(rng.uniform(-0.5, 0.5, (n, n)), -1).astype(dtype)
+    if dtype is complex:
+        L += 0.3j * np.tril(rng.uniform(-1, 1, (n, n)), -1)
+    L /= np.sqrt(n)
+    np.fill_diagonal(L, 1)
+    D = np.diag(rng.uniform(1, 2, n)).astype(dtype)
+    for k in range(n - 2 * pairs, n, 2):
+        D[k : k + 2, k : k + 2] = [[0, 1], [1, 0]]
+    A = L @ D @ L.T
+    for R in (np.eye(n), np.diag(10.0 ** rng.uniform(-3, 3, n))):  # without and with scaling
+        B = R @ A @ R
+        B = (B + B.T) / 2
+        lu = check(B, 1e-13)
+        assert lu.info["method"] == "LDLT"
+        P = np.empty_like(B)
+        P[np.ix_(lu.perm_r, lu.perm_c)] = B
+        size = (abs(lu.L) @ abs(lu.U)).toarray()
+        assert (abs(P - (lu.L @ lu.U).toarray()) <= 1e-12 * size).all()
+
+
+@pytest.mark.parametrize("permc_spec", ["AMD", "METIS", None])
+def test_several_unknowns_per_node(permc_spec):
+    """Unknowns with the same neighbours are merged before nested dissection."""
+    A = grid(13, 3)
+    A = sp.csc_array(A + A.T)
+    node = np.array([[4.0, 1.0, 0.5], [1.0, 3.0, 1.0], [0.5, 1.0, 5.0]])
+    B = sp.csc_array(sp.kron(A, node))
+    n = B.shape[0]
+    p = np.random.default_rng(0).permutation(n)
+    fill = 9 * fast_spsolve.splu(A, permc_spec=permc_spec).nnz
+    for M in (B, sp.csc_array(B[p][:, p])):
+        lu = check(M)
+        lu = fast_spsolve.splu(M, permc_spec=permc_spec)
+        b = np.ones(n)
+        assert backward_error(M, lu.solve(b), b) < 1e-13
+        assert lu.nnz < 1.2 * fill
+        assert sorted(lu.perm_c) == list(range(n))
+
+
+def test_natural_ordering_with_exchanged_pivots():
+    """The first diagonal entry is too small, the second one is not."""
+    A = np.array([[0.001, 1.0, 2.0], [1.0, 4.0, 1.0], [2.0, 1.0, 5.0]])
+    for options in ({}, dict(SymmetricMode=False)):
+        lu = fast_spsolve.splu(sp.csc_array(A), permc_spec="NATURAL", options=options)
+        L, U = lu.L.toarray(), lu.U.toarray()
+        assert not np.triu(L, 1).any() and not np.tril(U, -1).any()
+        P = np.empty((3, 3))
+        P[np.ix_(lu.perm_r, lu.perm_c)] = A
+        np.testing.assert_allclose(L @ U, P, atol=1e-14)
+
+
+def test_separate_components():
+    blocks = [grid(k, d) for k, d in ((40, 2), (12, 3), (1, 2), (9, 3), (25, 2))] + [sp.eye(500)]
+    A = sp.block_diag(blocks, format="csc")
+    p = np.random.default_rng(0).permutation(A.shape[0])
+    A = sp.csc_array(A[p][:, p])
+    b = np.ones(A.shape[0])
+    for permc_spec in ("AMD", "METIS"):
+        lu = fast_spsolve.splu(A, permc_spec=permc_spec)
+        assert backward_error(A, lu.solve(b), b) < 1e-13
+
+
+def test_warning_for_an_inaccurate_solution():
+    n = 30
+    U = sp.eye(n) + 2 * sp.eye(n, k=1)  # condition number about 2^30 ...
+    good = sp.csc_array(U)
+    b = np.ones(n)
+    fast_spsolve.spsolve(good, b)  # ... is no reason for a warning
+    # an overflow
+    bad = sp.csc_array(sp.diags(np.full(n, 1e-200)))
+    with pytest.warns(LinAlgWarning, match="singular or nearly so"):
+        fast_spsolve.splu(bad).solve(np.full(n, 1e200))
+    with pytest.warns(LinAlgWarning) as record:
+        fast_spsolve.spsolve(bad, np.full(n, 1e200))
+    assert record[0].filename == __file__
+    with pytest.warns(LinAlgWarning) as record:
+        fast_spsolve.spsolve(bad, sp.csc_array(np.full((n, 2), 1e200)))
+    assert record[0].filename == __file__
+    # NaN in the right-hand side is not the fault of the matrix
+    assert np.isnan(fast_spsolve.spsolve(good, np.full(n, np.nan))).any()
+    fast_spsolve.splu(bad, options=dict(IterRefine="NOREFINE")).solve(np.full(n, 1e200))
