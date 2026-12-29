@@ -22,7 +22,7 @@ The solver is multithreaded.
 From a checkout, with a [Rust toolchain](https://rustup.rs) (1.89 or later):
 
 ```
-pip install .
+pip install fast-spsolve
 ```
 
 Python 3.10 or later, NumPy and SciPy are required.
@@ -155,21 +155,21 @@ changes to the factorization.
 
 Workflow `tests.yml` runs the Python tests on Linux, macOS, Windows and in Pyodide, and
 the Rust tests on Linux, for every push to `main`. `wheels.yml`
-builds wheels when started by hand or for a tag `v*`, and publishes nothing.
+builds wheels when started by hand or for a tag `v*`.
 
 ## License
 
-fast-spsolve is distributed under the [BSD 3-Clause License](LICENSE), except for
+fast-spsolve is distributed under the BSD 3-Clause License, except for
 the files in `src/metis/`, which are under the
-[Apache License 2.0](LICENSES/Apache-2.0.txt).
+Apache License 2.0.
 
 It contains code from other projects:
 
 | Project | Used for | License |
 |---|---|---|
-| [METIS](https://github.com/KarypisLab/METIS) (George Karypis; Regents of the University of Minnesota) | nested dissection ordering; `src/metis/` is a translation of a part of it to Rust, with changes | [Apache-2.0](LICENSES/METIS-LICENSE.txt) |
-| [SuiteSparse AMD](https://github.com/DrTimothyAldenDavis/SuiteSparse) (T. A. Davis, P. R. Amestoy, I. S. Duff) | minimum degree ordering; `src/amd.rs` is a port | [BSD-3-Clause](LICENSES/SuiteSparse-AMD-BSD-3-Clause.txt) |
-| [faer](https://codeberg.org/sarah-quinones/faer) (sarah quiñones el kazdadi) | its Rust version of AMD, from which `src/amd.rs` was ported | [MIT](LICENSES/faer-MIT.txt) |
-| Rust crates, among them [rayon](https://github.com/rayon-rs/rayon), [PyO3](https://github.com/PyO3/pyo3), [rust-numpy](https://github.com/PyO3/rust-numpy) and [num-complex](https://github.com/rust-num/num-complex) | threads, Python bindings, complex numbers | MIT, Apache-2.0 or BSD-2-Clause, [listed here](LICENSES/rust-crates.txt) |
+| [METIS](https://github.com/KarypisLab/METIS) (George Karypis; Regents of the University of Minnesota) | nested dissection ordering; `src/metis/` is a translation of a part of it to Rust, with changes | Apache-2.0 |
+| [SuiteSparse AMD](https://github.com/DrTimothyAldenDavis/SuiteSparse) (T. A. Davis, P. R. Amestoy, I. S. Duff) | minimum degree ordering; `src/amd.rs` is a port | BSD-3-Clause |
+| [faer](https://codeberg.org/sarah-quinones/faer) (Sarah Quiñones) | its Rust version of AMD, from which `src/amd.rs` was ported | MIT |
+| Rust crates, among them [rayon](https://github.com/rayon-rs/rayon), [PyO3](https://github.com/PyO3/pyo3), [rust-numpy](https://github.com/PyO3/rust-numpy) and [num-complex](https://github.com/rust-num/num-complex) | threads, Python bindings, complex numbers | MIT, Apache-2.0 or BSD-2-Clause |
 
 NumPy and SciPy (BSD-3-Clause) are required but not included.
