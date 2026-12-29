@@ -488,13 +488,16 @@ impl<T: Scalar> LuFactor<T> {
     /// The number of every pivot, front by front.
     ///
     /// Pivots are numbered in the order of elimination. If the given order of
-    /// the unknowns was to be kept and all pivots are on the diagonal, that
-    /// order is an equivalent one (elimination follows a postorder of the
-    /// tree), and the unknowns keep their numbers.
+    /// the unknowns was to be kept, and all pivots are on the diagonal and were
+    /// not exchanged, that order is an equivalent one (elimination follows a
+    /// postorder of the tree), and the unknowns keep their numbers.
     fn pivot_numbers(&self) -> Vec<usize> {
         let order = &self.sym.order;
         let pivots = || self.fronts.iter().flat_map(|f| f.rows[..f.np].iter().zip(&f.cols[..f.np]));
-        if self.sym.ordering == "natural" && pivots().all(|(r, c)| r == c) && self.delayed == 0 {
+        // pivots may also have been exchanged within a front
+        let in_order = |f: &Front<T>| f.rows[..f.np].is_sorted();
+        let kept = self.delayed == 0 && pivots().all(|(r, c)| r == c) && self.fronts.iter().all(in_order);
+        if self.sym.ordering == "natural" && kept {
             return pivots().map(|(&r, _)| order[r]).collect();
         }
         (0..self.sym.n).collect()

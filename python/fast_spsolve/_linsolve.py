@@ -4,6 +4,7 @@ from functools import cached_property
 from warnings import warn
 
 import numpy as np
+from scipy.linalg import LinAlgWarning
 from scipy.sparse import SparseEfficiencyWarning, csc_array, issparse
 from scipy.sparse.linalg import MatrixRankWarning
 
@@ -20,6 +21,10 @@ _ORDERINGS = {
     "AMD": "amd",
     "METIS": "metis",
 }
+
+# Solutions with a larger backward error cause a warning. After refinement it is
+# about 1e-16, unless the matrix is singular up to rounding errors.
+_MAX_BACKWARD_ERROR = 1e-8
 
 # SuperLU options that tune or report on SuperLU itself
 _IGNORED_OPTIONS = {
@@ -136,6 +141,12 @@ class SparseLU:
         -------
         ndarray
             The solutions, with the shape of `rhs`.
+
+        Warns
+        -----
+        scipy.linalg.LinAlgWarning
+            If the solutions are inaccurate even after iterative refinement,
+            because the matrix is singular up to rounding errors.
         """
         if trans not in ("N", "T", "H"):
             raise ValueError("trans must be N, T, or H")
@@ -149,14 +160,17 @@ class SparseLU:
             )
         return self._solve(rhs, trans)
 
-    def _solve(self, rhs, trans="N"):
+    def _solve(self, rhs, trans="N", stacklevel=3):
         if rhs.ndim not in (1, 2):
             raise ValueError("object too deep for desired array: b must have one or two dimensions")
         if rhs.shape[0] != self.shape[0]:
             raise ValueError("b is of incompatible size")
         nrhs = 1 if rhs.ndim == 1 else rhs.shape[1]
         b = np.ascontiguousarray(rhs.ravel(order="F"), dtype=_working(self._dtype))
-        x = self._core.solve(b, nrhs, trans)
+        x, error = self._core.solve(b, nrhs, trans)
+        if error > _MAX_BACKWARD_ERROR:
+            warn(f"The matrix is singular or nearly so: the solution may be wrong (backward error {error:.0e})",
+                 LinAlgWarning, stacklevel=stacklevel)
         return x.astype(self._dtype, copy=False).reshape(rhs.shape, order="F")
 
     def refactorize(self, A):
@@ -353,7 +367,9 @@ def spsolve(A, b, permc_spec=None, use_umfpack=True):
         A vector of shape ``(n,)`` for one right-hand side, else ``(n, k)``.
         The result is sparse if `b` is sparse and has several columns. If the
         matrix is exactly singular, a :class:`MatrixRankWarning` is issued and
-        the result is NaN (for a sparse `b`: a RuntimeError is raised).
+        the result is NaN (for a sparse `b`: a RuntimeError is raised). If it is
+        singular only up to rounding errors and the result is inaccurate, a
+        :class:`scipy.linalg.LinAlgWarning` is issued.
     """
     pydata = type(b) if _is_pydata(b) else None
     if _is_pydata(A):
@@ -406,7 +422,7 @@ def _solve_sparse(lu, b, cls, block=64):
     """Solve for the columns of a CSC matrix, `block` at a time."""
     data, rows, counts = [], [], [np.zeros(1, dtype=np.int64)]
     for j in range(0, b.shape[1], block):
-        x = lu._solve(b[:, j:j + block].toarray()).T
+        x = lu._solve(b[:, j:j + block].toarray(), stacklevel=4).T
         col, row = np.nonzero(x)
         data.append(x[col, row])
         rows.append(row)

@@ -66,6 +66,8 @@ We try to follow SciPy. These things differ:
   available all the same. `options=dict(SymmetricMode=False)` or
   `diag_pivot_thresh=1` selects LU, and `info["method"]` tells which one was
   used.
+* If the matrix is singular up to rounding errors, so that the solution is
+  inaccurate even after refinement, `scipy.linalg.LinAlgWarning` is issued.
 * `relax`, `panel_size`, `use_umfpack` are ignored.
 * All arithmetic is in double precision. For `float32` and `complex64`, only
   the results are cast, they save no memory.
@@ -144,8 +146,12 @@ on M2 Macbook Pro:
 
 ```
 cargo test --release
-pip install maturin pytest && maturin develop --release && pytest
+pip install maturin pytest scikit-fem && maturin develop --release && pytest
 ```
+
+`tests/test_fem.py` is skipped without scikit-fem. `tests/test_random.py` tries
+2000 random matrices; set `FAST_SPSOLVE_RANDOM_TESTS` for more, for example after
+changes to the factorization.
 
 Workflow `tests.yml` runs the Python tests on Linux, macOS, Windows and in Pyodide, and
 the Rust tests on Linux, for every push to `main`. `wheels.yml`
