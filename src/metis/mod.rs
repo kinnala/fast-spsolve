@@ -61,8 +61,8 @@ fn both<A: Send, B: Send>(large: bool, a: impl FnOnce() -> A + Send, b: impl FnO
 }
 
 /// Nested dissection ordering (new -> old) of the graph with weights `vwgt` of
-/// its vertices. The adjacency lists have no loops. `None`: too large for the
-/// 32-bit integers used here.
+/// its vertices. The adjacency lists are sorted and have no loops. `None`: too
+/// large for the 32-bit integers used here.
 pub fn order(xadj: &[usize], adj: &[usize], vwgt: impl Iterator<Item = usize>) -> Option<Vec<usize>> {
     const MAX: usize = i32::MAX as usize / 2;
     let n = xadj.len() - 1;
@@ -170,6 +170,7 @@ mod tests {
                     adj.push(v + step);
                 }
             }
+            adj[xadj[v]..].sort_unstable();
             xadj.push(adj.len());
         }
         (xadj, adj)

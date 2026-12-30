@@ -399,7 +399,11 @@ def spsolve(A, b, permc_spec=None, use_umfpack=True):
     if not np.can_cast(dtype, np.complex128):
         raise TypeError(f"cannot solve with values of type {dtype}")
     # not necessarily canonical: _core_arrays sorts and adds up duplicates
-    A = A.astype(dtype, copy=False).tocsc()
+    A = A.astype(dtype, copy=False)
+    trans = "N"
+    if A.format == "csr":  # the same arrays are the transpose in CSC format
+        A = csc_array((A.data, A.indices, A.indptr), shape=A.shape)
+        trans = "T"
     settings = _settings(permc_spec, None, None)
 
     if issparse(b):
@@ -407,22 +411,22 @@ def spsolve(A, b, permc_spec=None, use_umfpack=True):
         if b.format != "csc" and not pydata:
             warn("spsolve is more efficient when sparse b is in the CSC matrix format",
                  SparseEfficiencyWarning, stacklevel=2)
-        x = _solve_sparse(lu, b.tocsc(), cls)
+        x = _solve_sparse(lu, b.tocsc(), cls, trans)
         return pydata.from_scipy_sparse(x) if pydata else x
 
     try:
-        x = _factorize(A, settings)._solve(b)
+        x = _factorize(A, settings)._solve(b, trans)
     except _core.SingularError:
         warn("Matrix is exactly singular", MatrixRankWarning, stacklevel=2)
         x = np.full(b.shape, np.nan, dtype=dtype)
     return x.ravel() if is_vector else x
 
 
-def _solve_sparse(lu, b, cls, block=64):
+def _solve_sparse(lu, b, cls, trans, block=64):
     """Solve for the columns of a CSC matrix, `block` at a time."""
     data, rows, counts = [], [], [np.zeros(1, dtype=np.int64)]
     for j in range(0, b.shape[1], block):
-        x = lu._solve(b[:, j:j + block].toarray(), stacklevel=4).T
+        x = lu._solve(b[:, j:j + block].toarray(), trans, stacklevel=4).T
         col, row = np.nonzero(x)
         data.append(x[col, row])
         rows.append(row)
