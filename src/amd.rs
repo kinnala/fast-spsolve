@@ -11,28 +11,61 @@
 //! element absorption, approximate external degrees, mass elimination of
 //! indistinguishable nodes, aggressive absorption, dense rows (degree >
 //! max(16, 10 sqrt(n))) ordered last, and a postorder of the assembly tree.
-//! Workspace is plain `Vec`s and signed indices are `isize`.
+//! Workspace is plain `Vec`s. As in SuiteSparse, signed indices have 32 bits if
+//! that is enough, which is faster, and else 64 bits.
+//!
+//! The first steps (`amd_1`, `amd_aat`), which form the pattern of A + A^T, are
+//! left out: the graphs given to this module are symmetric already.
 
-const NONE: usize = usize::MAX;
-/// `-1`, the signed "no index" of the original code
-const EMPTY: isize = -1;
 /// default `dense` parameter of SuiteSparse AMD
 const DENSE: f64 = 10.0;
 /// aggressive absorption (on by default in SuiteSparse AMD)
 const AGGRESSIVE: bool = true;
 
+/// Fill-reducing order of a symmetric pattern given as an adjacency structure
+/// (`xadj`, `adj`: both triangles, sorted rows without duplicates and without
+/// the diagonal). Returns `perm` with `perm[new] = old`. Total: any `n`
+/// (including 0), empty rows and disconnected graphs.
+pub fn amd_order(n: usize, xadj: &[usize], adj: &[usize]) -> Vec<usize> {
+    assert!(xadj.len() == n + 1, "amd_order: xadj must have n + 1 entries");
+    debug_assert!((0..n).all(|v| {
+        let row = &adj[xadj[v]..xadj[v + 1]];
+        row.is_sorted_by(|a, b| a < b) && row.iter().all(|&u| u != v && adj[xadj[u]..xadj[u + 1]].binary_search(&v).is_ok())
+    }));
+    if workspace(n, adj.len()) < i32::MAX as usize {
+        short::order(n, xadj, adj)
+    } else {
+        long::order(n, xadj, adj)
+    }
+}
+
+/// Room for the quotient graph of a graph with `nz` entries.
+fn workspace(n: usize, nz: usize) -> usize {
+    nz + nz / 5 + n
+}
+
+/// The algorithm with signed indices of type `$int` in the module `$name`.
+macro_rules! minimum_degree { ($name:ident, $int:ty) => { mod $name {
+
+use super::{workspace, AGGRESSIVE, DENSE};
+
+type Int = $int;
+const NONE: usize = usize::MAX;
+/// `-1`, the signed "no index" of the original code
+const EMPTY: Int = -1;
+
 #[inline(always)]
-fn flip(i: isize) -> isize {
+fn flip(i: Int) -> Int {
     -2 - i
 }
 
 #[inline(always)]
-fn ux(i: isize) -> usize {
+fn ux(i: Int) -> usize {
     i as usize
 }
 
 #[inline]
-fn clear_flag(wflg: isize, wbig: isize, w: &mut [isize]) -> isize {
+fn clear_flag(wflg: Int, wbig: Int, w: &mut [Int]) -> Int {
     if wflg < 2 || wflg >= wbig {
         for x in w {
             if *x != 0 {
@@ -44,190 +77,40 @@ fn clear_flag(wflg: isize, wbig: isize, w: &mut [isize]) -> isize {
     wflg
 }
 
-/// Fill-reducing order of a symmetric pattern given as an adjacency structure
-/// (`xadj`, `adj`: both triangles, sorted rows, without the diagonal).
-/// Returns `perm` with `perm[new] = old`. Total: any `n` (including 0), empty
-/// rows and disconnected graphs.
-pub fn amd_order(n: usize, xadj: &[usize], adj: &[usize]) -> Vec<usize> {
+/// See `amd_order`.
+pub fn order(n: usize, xadj: &[usize], adj: &[usize]) -> Vec<usize> {
     if n == 0 {
         return vec![];
     }
-    assert!(xadj.len() == n + 1, "amd_order: xadj must have n + 1 entries");
-    let mut len = vec![0isize; n];
-    let nzaat = aat(n, xadj, adj, &mut len);
-    let iwlen = nzaat + nzaat / 5 + n;
-    let mut perm = vec![0isize; n];
-    let mut perm_inv = vec![0isize; n];
-    amd_1(n, xadj, adj, &mut perm, &mut perm_inv, &mut len, iwlen);
-    perm.into_iter().map(ux).collect()
-}
-
-/// Rows of column `k` (sorted, possibly with duplicates).
-#[inline(always)]
-fn col<'a>(xadj: &[usize], adj: &'a [usize], k: usize) -> &'a [usize] {
-    &adj[xadj[k]..xadj[k + 1]]
-}
-
-/// Degrees in the pattern of A + A^T without the diagonal (`len`), and their sum.
-fn aat(n: usize, xadj: &[usize], adj: &[usize], len: &mut [isize]) -> usize {
-    let mut t_p = vec![0usize; n];
-    for k in 0..n {
-        let mut seen = 0usize;
-        let mut j_prev = NONE;
-        for &j in col(xadj, adj, k) {
-            if j_prev == j {
-                continue;
-            }
-            j_prev = j;
-            if j < k {
-                seen += 1;
-                len[j] += 1;
-                len[k] += 1;
-            } else {
-                if j == k {
-                    seen += 1;
-                }
-                break;
-            }
-            let mut seen_j = 0usize;
-            let mut i_prev = NONE;
-            for &i in &col(xadj, adj, j)[t_p[j]..] {
-                if i_prev == i {
-                    continue;
-                }
-                i_prev = i;
-                if i < k {
-                    len[i] += 1;
-                    len[j] += 1;
-                    seen_j += 1;
-                } else {
-                    if i == k {
-                        seen_j += 1;
-                    }
-                    break;
-                }
-            }
-            t_p[j] += seen_j;
-        }
-        t_p[k] = seen;
-    }
-    for j in 0..n {
-        let mut i_prev = NONE;
-        for &i in &col(xadj, adj, j)[t_p[j]..] {
-            if i_prev == i {
-                continue;
-            }
-            i_prev = i;
-            len[i] += 1;
-            len[j] += 1;
-        }
-    }
-    len.iter().map(|&l| ux(l)).sum()
-}
-
-/// Build the quotient graph's initial adjacency lists (`iw`) and run `amd_2`.
-fn amd_1(
-    n: usize,
-    xadj: &[usize],
-    adj: &[usize],
-    perm: &mut [isize],
-    perm_inv: &mut [isize],
-    len: &mut [isize],
-    iwlen: usize,
-) {
-    let mut p_e = vec![0isize; n];
-    let mut s_p = vec![0isize; n];
-    let mut i_w = vec![0isize; iwlen];
-    let mut pfree = 0isize;
-    for j in 0..n {
-        p_e[j] = pfree;
-        s_p[j] = pfree;
-        pfree += len[j];
-    }
-    let pfree = ux(pfree);
-    assert!(iwlen >= pfree + n);
-    {
-        let mut t_p = vec![0usize; n];
-        for k in 0..n {
-            let mut seen = 0usize;
-            let mut j_prev = NONE;
-            for &j in col(xadj, adj, k) {
-                if j_prev == j {
-                    continue;
-                }
-                j_prev = j;
-                if j < k {
-                    i_w[ux(s_p[j])] = k as isize;
-                    s_p[j] += 1;
-                    i_w[ux(s_p[k])] = j as isize;
-                    s_p[k] += 1;
-                    seen += 1;
-                } else {
-                    if j == k {
-                        seen += 1;
-                    }
-                    break;
-                }
-                let mut seen_j = 0usize;
-                let mut i_prev = NONE;
-                for &i in &col(xadj, adj, j)[t_p[j]..] {
-                    if i_prev == i {
-                        continue;
-                    }
-                    i_prev = i;
-                    if i < k {
-                        i_w[ux(s_p[i])] = j as isize;
-                        s_p[i] += 1;
-                        i_w[ux(s_p[j])] = i as isize;
-                        s_p[j] += 1;
-                        seen_j += 1;
-                    } else {
-                        if i == k {
-                            seen_j += 1;
-                        }
-                        break;
-                    }
-                }
-                t_p[j] += seen_j;
-            }
-            t_p[k] = seen;
-        }
-        for j in 0..n {
-            let mut i_prev = NONE;
-            for &i in &col(xadj, adj, j)[t_p[j]..] {
-                if i_prev == i {
-                    continue;
-                }
-                i_prev = i;
-                i_w[ux(s_p[i])] = j as isize;
-                s_p[i] += 1;
-                i_w[ux(s_p[j])] = i as isize;
-                s_p[j] += 1;
-            }
-        }
-    }
-    debug_assert!(s_p[n - 1] == pfree as isize);
-    amd_2(&mut p_e, &mut i_w, len, pfree, perm_inv, perm);
+    let nz = adj.len();
+    let mut iw: Vec<Int> = Vec::with_capacity(workspace(n, nz));
+    iw.extend(adj.iter().map(|&v| v as Int));
+    iw.resize(workspace(n, nz), 0);
+    let mut pe: Vec<Int> = xadj[..n].iter().map(|&p| p as Int).collect();
+    let mut len: Vec<Int> = xadj.windows(2).map(|w| (w[1] - w[0]) as Int).collect();
+    let (mut next, mut last) = (vec![0; n], vec![0; n]);
+    amd_2(&mut pe, &mut iw, &mut len, nz, &mut next, &mut last);
+    last.into_iter().map(ux).collect()
 }
 
 /// The minimum degree loop. On return `last[k]` is the k-th pivot (`perm`)
 /// and `next[i]` the position of `i` (`perm_inv`).
 #[allow(clippy::comparison_chain)]
-fn amd_2(pe: &mut [isize], iw: &mut [isize], len: &mut [isize], pfree: usize, next: &mut [isize], last: &mut [isize]) {
+fn amd_2(pe: &mut [Int], iw: &mut [Int], len: &mut [Int], pfree: usize, next: &mut [Int], last: &mut [Int]) {
     let n = pe.len();
     let mut pfree = pfree;
     let iwlen = iw.len();
     let mut mindeg = 0usize;
     let mut lemax = 0usize;
     let mut nel = 0usize;
-    let mut me: isize = EMPTY;
+    let mut me: Int = EMPTY;
     let dense = ((DENSE * (n as f64).sqrt()) as usize).max(16).min(n);
-    let mut w = vec![1isize; n];
-    let mut nv = vec![1isize; n];
-    let mut elen = vec![0isize; n];
-    let wbig = isize::MAX - n as isize;
-    let mut wflg: isize = 0;
-    let mut ndense: isize = 0;
+    let mut w = vec![1 as Int; n];
+    let mut nv = vec![1 as Int; n];
+    let mut elen = vec![0 as Int; n];
+    let wbig = Int::MAX - n as Int;
+    let mut wflg: Int = 0;
+    let mut ndense: Int = 0;
     {
         let mut head = vec![EMPTY; n];
         let mut degree = vec![EMPTY; n];
@@ -250,10 +133,10 @@ fn amd_2(pe: &mut [isize], iw: &mut [isize], len: &mut [isize], pfree: usize, ne
             } else {
                 let inext = head[deg];
                 if inext != EMPTY {
-                    last[ux(inext)] = i as isize;
+                    last[ux(inext)] = i as Int;
                 }
                 next[i] = inext;
-                head[deg] = i as isize;
+                head[deg] = i as Int;
             }
         }
         while nel < n {
@@ -278,8 +161,8 @@ fn amd_2(pe: &mut [isize], iw: &mut [isize], len: &mut [isize], pfree: usize, ne
             nel += ux(nvpiv);
             nv[me] = -nvpiv;
             let mut degme = 0usize;
-            let mut pme1: isize;
-            let mut pme2: isize;
+            let mut pme1: Int;
+            let mut pme2: Int;
             // construct the new element Lme
             if elenme == 0 {
                 pme1 = pe[me];
@@ -291,7 +174,7 @@ fn amd_2(pe: &mut [isize], iw: &mut [isize], len: &mut [isize], pfree: usize, ne
                         degme += ux(nvi);
                         nv[i] = -nvi;
                         pme2 += 1;
-                        iw[ux(pme2)] = i as isize;
+                        iw[ux(pme2)] = i as Int;
                         let ilast = last[i];
                         let inext = next[i];
                         if inext != EMPTY {
@@ -306,15 +189,15 @@ fn amd_2(pe: &mut [isize], iw: &mut [isize], len: &mut [isize], pfree: usize, ne
                 }
             } else {
                 let mut p = ux(pe[me]);
-                pme1 = pfree as isize;
+                pme1 = pfree as Int;
                 let slenme = ux(len[me] - elenme);
                 for knt1 in 1..ux(elenme) + 2 {
                     let e;
-                    let mut pj: isize;
+                    let mut pj: Int;
                     let ln;
-                    if knt1 as isize > elenme {
+                    if knt1 as Int > elenme {
                         e = me;
-                        pj = p as isize;
+                        pj = p as Int;
                         ln = slenme;
                     } else {
                         e = ux(iw[p]);
@@ -329,13 +212,13 @@ fn amd_2(pe: &mut [isize], iw: &mut [isize], len: &mut [isize], pfree: usize, ne
                         if nvi > 0 {
                             if pfree >= iwlen {
                                 // compress iw
-                                pe[me] = p as isize;
-                                len[me] -= knt1 as isize;
+                                pe[me] = p as Int;
+                                len[me] -= knt1 as Int;
                                 if len[me] == 0 {
                                     pe[me] = EMPTY;
                                 }
                                 pe[e] = pj;
-                                len[e] = (ln - knt2) as isize;
+                                len[e] = (ln - knt2) as Int;
                                 if len[e] == 0 {
                                     pe[e] = EMPTY;
                                 }
@@ -344,7 +227,7 @@ fn amd_2(pe: &mut [isize], iw: &mut [isize], len: &mut [isize], pfree: usize, ne
                                     if pn >= 0 {
                                         let pn = ux(pn);
                                         *pe = iw[pn];
-                                        iw[pn] = flip(j as isize);
+                                        iw[pn] = flip(j as Int);
                                     }
                                 }
                                 let mut psrc = 0usize;
@@ -356,7 +239,7 @@ fn amd_2(pe: &mut [isize], iw: &mut [isize], len: &mut [isize], pfree: usize, ne
                                     if j >= 0 {
                                         let j = ux(j);
                                         iw[pdst] = pe[j];
-                                        pe[j] = pdst as isize;
+                                        pe[j] = pdst as Int;
                                         pdst += 1;
                                         let lenj = ux(len[j]);
                                         if lenj > 0 {
@@ -369,14 +252,14 @@ fn amd_2(pe: &mut [isize], iw: &mut [isize], len: &mut [isize], pfree: usize, ne
                                 let p1 = pdst;
                                 iw.copy_within(ux(pme1)..pfree, pdst);
                                 pdst += pfree - ux(pme1);
-                                pme1 = p1 as isize;
+                                pme1 = p1 as Int;
                                 pfree = pdst;
                                 pj = pe[e];
                                 p = ux(pe[me]);
                             }
                             degme += ux(nvi);
                             nv[i] = -nvi;
-                            iw[pfree] = i as isize;
+                            iw[pfree] = i as Int;
                             pfree += 1;
                             let ilast = last[i];
                             let inext = next[i];
@@ -392,16 +275,16 @@ fn amd_2(pe: &mut [isize], iw: &mut [isize], len: &mut [isize], pfree: usize, ne
                     }
                     if e != me {
                         // element absorption
-                        pe[e] = flip(me as isize);
+                        pe[e] = flip(me as Int);
                         w[e] = 0;
                     }
                 }
-                pme2 = pfree as isize - 1;
+                pme2 = pfree as Int - 1;
             }
-            degree[me] = degme as isize;
+            degree[me] = degme as Int;
             pe[me] = pme1;
             len[me] = pme2 - pme1 + 1;
-            elen[me] = flip(nvpiv + degme as isize);
+            elen[me] = flip(nvpiv + degme as Int);
             wflg = clear_flag(wflg, wbig, &mut w);
             assert!(pme1 >= 0);
             // |Le \ Lme| for all elements e
@@ -440,11 +323,11 @@ fn amd_2(pe: &mut [isize], iw: &mut [isize], len: &mut [isize], pfree: usize, ne
                             let dext = we - wflg;
                             if dext > 0 {
                                 deg += ux(dext);
-                                iw[pn] = e as isize;
+                                iw[pn] = e as Int;
                                 pn += 1;
                                 hash = hash.wrapping_add(e);
                             } else {
-                                pe[e] = flip(me as isize);
+                                pe[e] = flip(me as Int);
                                 w[e] = 0;
                             }
                         }
@@ -456,13 +339,13 @@ fn amd_2(pe: &mut [isize], iw: &mut [isize], len: &mut [isize], pfree: usize, ne
                         if we != 0 {
                             let dext = ux(we - wflg);
                             deg += dext;
-                            iw[pn] = e as isize;
+                            iw[pn] = e as Int;
                             pn += 1;
                             hash = hash.wrapping_add(e);
                         }
                     }
                 }
-                elen[i] = (pn - p1 + 1) as isize;
+                elen[i] = (pn - p1 + 1) as Int;
                 let p3 = pn;
                 let p4 = p1 + ux(len[i]);
                 for p in p2..p4 {
@@ -470,14 +353,14 @@ fn amd_2(pe: &mut [isize], iw: &mut [isize], len: &mut [isize], pfree: usize, ne
                     let nvj = nv[j];
                     if nvj > 0 {
                         deg += ux(nvj);
-                        iw[pn] = j as isize;
+                        iw[pn] = j as Int;
                         pn += 1;
                         hash = hash.wrapping_add(j);
                     }
                 }
                 if elen[i] == 1 && p3 == pn {
                     // mass elimination
-                    pe[i] = flip(me as isize);
+                    pe[i] = flip(me as Int);
                     let nvi = -nv[i];
                     assert!(nvi >= 0);
                     degme -= ux(nvi);
@@ -486,26 +369,26 @@ fn amd_2(pe: &mut [isize], iw: &mut [isize], len: &mut [isize], pfree: usize, ne
                     nv[i] = 0;
                     elen[i] = EMPTY;
                 } else {
-                    degree[i] = degree[i].min(deg as isize);
+                    degree[i] = degree[i].min(deg as Int);
                     iw[pn] = iw[p3];
                     iw[p3] = iw[p1];
-                    iw[p1] = me as isize;
-                    len[i] = (pn - p1 + 1) as isize;
+                    iw[p1] = me as Int;
+                    len[i] = (pn - p1 + 1) as Int;
                     hash %= n;
                     let j = head[hash];
                     if j <= EMPTY {
                         next[i] = flip(j);
-                        head[hash] = flip(i as isize);
+                        head[hash] = flip(i as Int);
                     } else {
                         next[i] = last[ux(j)];
-                        last[ux(j)] = i as isize;
+                        last[ux(j)] = i as Int;
                     }
-                    last[i] = hash as isize;
+                    last[i] = hash as Int;
                 }
             }
-            degree[me] = degme as isize;
+            degree[me] = degme as Int;
             lemax = lemax.max(degme);
-            wflg += lemax as isize;
+            wflg += lemax as Int;
             wflg = clear_flag(wflg, wbig, &mut w);
             // supervariable detection
             for pme in ux(pme1)..ux(pme2 + 1) {
@@ -541,12 +424,12 @@ fn amd_2(pe: &mut [isize], iw: &mut [isize], len: &mut [isize], pfree: usize, ne
                                 }
                             }
                             if ok {
-                                pe[j] = flip(i as isize);
+                                pe[j] = flip(i as Int);
                                 nv[i] += nv[j];
                                 nv[j] = 0;
                                 elen[j] = EMPTY;
                                 j = ux(next[j]);
-                                next[jlast] = j as isize;
+                                next[jlast] = j as Int;
                             } else {
                                 jlast = j;
                                 j = ux(next[j]);
@@ -569,19 +452,19 @@ fn amd_2(pe: &mut [isize], iw: &mut [isize], len: &mut [isize], pfree: usize, ne
                     deg = deg.min(nleft - ux(nvi));
                     let inext = head[deg];
                     if inext != EMPTY {
-                        last[ux(inext)] = i as isize;
+                        last[ux(inext)] = i as Int;
                     }
                     next[i] = inext;
                     last[i] = EMPTY;
-                    head[deg] = i as isize;
+                    head[deg] = i as Int;
                     mindeg = mindeg.min(deg);
-                    degree[i] = deg as isize;
-                    iw[p] = i as isize;
+                    degree[i] = deg as Int;
+                    iw[p] = i as Int;
                     p += 1;
                 }
             }
             nv[me] = nvpiv;
-            len[me] = p as isize - pme1;
+            len[me] = p as Int - pme1;
             if len[me] == 0 {
                 pe[me] = EMPTY;
                 w[me] = 0;
@@ -606,7 +489,7 @@ fn amd_2(pe: &mut [isize], iw: &mut [isize], len: &mut [isize], pfree: usize, ne
                 while nv[j] == 0 {
                     j = ux(pe[j]);
                 }
-                let e = j as isize;
+                let e = j as Int;
                 let mut j = i;
                 while nv[j] == 0 {
                     let jnext = pe[j];
@@ -621,7 +504,7 @@ fn amd_2(pe: &mut [isize], iw: &mut [isize], len: &mut [isize], pfree: usize, ne
     next.fill(EMPTY);
     for (e, &k) in w.iter().enumerate() {
         if k != EMPTY {
-            head[ux(k)] = e as isize;
+            head[ux(k)] = e as Int;
         }
     }
     nel = 0;
@@ -630,7 +513,7 @@ fn amd_2(pe: &mut [isize], iw: &mut [isize], len: &mut [isize], pfree: usize, ne
             break;
         }
         let e = ux(e);
-        next[e] = nel as isize;
+        next[e] = nel as Int;
         nel += ux(nv[e]);
     }
     assert!(nel == n - ux(ndense));
@@ -642,34 +525,34 @@ fn amd_2(pe: &mut [isize], iw: &mut [isize], len: &mut [isize], pfree: usize, ne
                 next[i] = next[e];
                 next[e] += 1;
             } else {
-                next[i] = nel as isize;
+                next[i] = nel as Int;
                 nel += 1;
             }
         }
     }
     assert!(nel == n);
     for i in 0..n {
-        last[ux(next[i])] = i as isize;
+        last[ux(next[i])] = i as Int;
     }
 }
 
 /// Postorder of the assembly tree (`etree`, `EMPTY` for roots) of the
 /// principal elements (`nv > 0`), the largest child of every node last.
-fn postorder(order: &mut [isize], etree: &[isize], nv: &[isize], f_size: &[isize]) {
+fn postorder(order: &mut [Int], etree: &[Int], nv: &[Int], f_size: &[Int]) {
     let n = order.len();
     if n == 0 {
         return;
     }
     let mut child = vec![EMPTY; n];
     let mut sibling = vec![EMPTY; n];
-    let mut stack = vec![0isize; n];
+    let mut stack = vec![0 as Int; n];
     for j in (0..n).rev() {
         if nv[j] > 0 {
             let parent = etree[j];
             if parent != EMPTY {
                 let parent = ux(parent);
                 sibling[j] = child[parent];
-                child[parent] = j as isize;
+                child[parent] = j as Int;
             }
         }
     }
@@ -680,7 +563,7 @@ fn postorder(order: &mut [isize], etree: &[isize], nv: &[isize], f_size: &[isize
             let mut bigfprev = EMPTY;
             let mut bigf = EMPTY;
             let mut maxfrsize = EMPTY;
-            let mut f = child_ as isize;
+            let mut f = child_ as Int;
             while f != EMPTY {
                 let f_ = ux(f);
                 let frsize = f_size[f_];
@@ -702,7 +585,7 @@ fn postorder(order: &mut [isize], etree: &[isize], nv: &[isize], f_size: &[isize
                 }
                 let fprev = ux(fprev);
                 sibling[bigf] = EMPTY;
-                sibling[fprev] = bigf as isize;
+                sibling[fprev] = bigf as Int;
             }
         }
     }
@@ -717,9 +600,9 @@ fn postorder(order: &mut [isize], etree: &[isize], nv: &[isize], f_size: &[isize
 
 /// Depth-first postorder of the subtree at `root`, numbering from `k`.
 #[inline]
-fn post_tree(root: usize, k: usize, child: &mut [isize], sibling: &[isize], order: &mut [isize], stack: &mut [isize]) -> usize {
+fn post_tree(root: usize, k: usize, child: &mut [Int], sibling: &[Int], order: &mut [Int], stack: &mut [Int]) -> usize {
     let mut top = 1usize;
-    stack[0] = root as isize;
+    stack[0] = root as Int;
     let mut k = k;
     while top > 0 {
         let i = ux(stack[top - 1]);
@@ -738,7 +621,7 @@ fn post_tree(root: usize, k: usize, child: &mut [isize], sibling: &[isize], orde
             let mut f = child_;
             loop {
                 t -= 1;
-                stack[t] = f as isize;
+                stack[t] = f as Int;
                 if sibling[f] != EMPTY {
                     f = ux(sibling[f]);
                 } else {
@@ -748,12 +631,17 @@ fn post_tree(root: usize, k: usize, child: &mut [isize], sibling: &[isize], orde
             child[i] = EMPTY;
         } else {
             top -= 1;
-            order[i] = k as isize;
+            order[i] = k as Int;
             k += 1;
         }
     }
     k
 }
+
+} } }
+
+minimum_degree!(short, i32);
+minimum_degree!(long, i64);
 
 #[cfg(test)]
 mod tests {
@@ -861,6 +749,14 @@ mod tests {
             let (xadj, adj) = adjacency(n, &e);
             let p = amd_order(n, &xadj, &adj);
             assert!(is_perm(&p, n), "{name}: not a permutation");
+        }
+    }
+
+    #[test]
+    fn index_types_agree() {
+        for (name, n, e) in cases() {
+            let (xadj, adj) = adjacency(n, &e);
+            assert_eq!(super::short::order(n, &xadj, &adj), super::long::order(n, &xadj, &adj), "{name}");
         }
     }
 

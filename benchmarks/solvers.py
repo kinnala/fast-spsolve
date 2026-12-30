@@ -378,9 +378,9 @@ def backward_error(A, x, b):
     return float(abs(b - A @ x).max() / (abs(A).sum(axis=1).max() * abs(x).max() + abs(b).max()))
 
 
-def worker(solver, path, threads, repeat):
+def worker(solver, path, threads, repeat, format):
     """Time one solver on one matrix; prints the result as JSON."""
-    A = sp.load_npz(path).tocsc()
+    A = sp.load_npz(path).asformat(format)
     b = A @ np.random.default_rng(0).standard_normal(A.shape[0])
     try:
         solve = SOLVERS[solver](A, threads)
@@ -404,7 +404,7 @@ def run(solver, path, args):
     {"missing": reason} if the solver cannot be loaded, or
     {"unsuitable": reason} if it is not meant for the matrix."""
     command = [sys.executable, os.path.abspath(__file__), "--worker", solver, path]
-    command += ["--threads", str(args.threads), "--repeat", str(args.repeat)]
+    command += ["--threads", str(args.threads), "--repeat", str(args.repeat), "--format", args.format]
     threads = {f"{lib}_NUM_THREADS": str(args.threads) for lib in ("MKL", "OMP", "OPENBLAS", "RAYON")}
     threads["VECLIB_MAXIMUM_THREADS"] = str(args.threads)  # Apple's Accelerate
     try:
@@ -458,13 +458,14 @@ def main():
     parser.add_argument("--solvers", nargs="+", choices=SOLVERS, default=["fast-spsolve", "rslab", "PARDISO"])
     parser.add_argument("--repeat", type=int, default=5, help="timed solves per solver (default: 5)")
     parser.add_argument("--threads", type=int, default=os.cpu_count(), help="default: number of CPUs")
+    parser.add_argument("--format", choices=["csc", "csr"], default="csc", help="of the given matrices (default: csc)")
     parser.add_argument("--scale", type=float, default=1.0, help="scale the mesh resolution (default: 1)")
     parser.add_argument("--timeout", type=float, default=600, help="seconds per solver and problem (default: 600)")
     parser.add_argument("--limit", type=float, default=1e-10, help="backward error above which a result is marked")
     parser.add_argument("--worker", nargs=2, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.worker:
-        return worker(*args.worker, args.threads, args.repeat)
+        return worker(*args.worker, args.threads, args.repeat, args.format)
     unknown = set(args.problems) - set(PROBLEMS)
     if unknown:
         parser.error(f"unknown problem {', '.join(sorted(unknown))}; choose from {', '.join(PROBLEMS)}")

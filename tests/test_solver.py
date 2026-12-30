@@ -473,6 +473,30 @@ def test_separate_components():
         assert backward_error(A, lu.solve(b), b) < 1e-13
 
 
+@pytest.mark.parametrize("cls", [sp.csr_array, sp.csr_matrix])
+@pytest.mark.parametrize("dtype", [np.float32, np.complex128])
+def test_spsolve_by_rows(cls, dtype):
+    # unsymmetric, with zeros on the diagonal, unsorted rows and duplicates
+    rng = np.random.default_rng(3)
+    n = 300
+    A = (sp.random(n, n, density=0.01, random_state=4) + 3 * sp.eye(n)).tocsr()[rng.permutation(n)]
+    A = A.astype(dtype)
+    if dtype == np.complex128:
+        A.data *= np.exp(1j * rng.uniform(0, 6, A.nnz))
+    order = np.lexsort((rng.random(2 * A.nnz), np.tile(A.tocoo().row, 2)))
+    B = cls((np.tile(A.data / 2, 2)[order], np.tile(A.indices, 2)[order], 2 * A.indptr), shape=A.shape)
+    before = B.data.copy(), B.indices.copy(), B.indptr.copy()
+    b = rng.standard_normal((n, 3)).astype(dtype)
+    x = fast_spsolve.spsolve(B, b)
+    assert x.dtype == dtype
+    np.testing.assert_allclose(x, np.linalg.solve(A.toarray(), b), rtol=0, atol=1e4 * np.finfo(dtype).eps * abs(x).max())
+    sparse = fast_spsolve.spsolve(B, sp.csc_array(b))
+    assert type(sparse) is cls
+    np.testing.assert_array_equal(sparse.toarray(), x)
+    for new, old in zip((B.data, B.indices, B.indptr), before):
+        np.testing.assert_array_equal(new, old)
+
+
 def test_warning_for_an_inaccurate_solution():
     n = 30
     U = sp.eye(n) + 2 * sp.eye(n, k=1)  # condition number about 2^30 ...

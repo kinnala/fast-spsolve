@@ -97,6 +97,10 @@ def run(number):
             x = lu.solve(b, trans)
             size = abs(op) @ abs(x) + abs(b)
             assert (abs(op @ x - b) <= 1e-9 * size).all(), f"{where}: solution, trans = {trans}"
+        # a matrix by rows is factorized as the transpose
+        c = A @ rng.standard_normal(n)
+        y = fast_spsolve.spsolve(A.tocsr(), c, settings["permc_spec"])
+        assert (abs(A @ y - c) <= 1e-9 * (abs(A) @ abs(y) + abs(c))).all(), f"{where}: spsolve, CSR"
         # Pr A Pc = L U, and both are triangular
         P = np.zeros((n, n), A.dtype)
         P[np.ix_(lu.perm_r, lu.perm_c)] = A.toarray()
