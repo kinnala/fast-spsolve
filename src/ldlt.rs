@@ -19,6 +19,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// Pivots per block, and per sub-block of it.
 const NB: usize = 64;
 const SB: usize = 8;
+/// Pivots per update of the contribution block: those of one packed block in
+/// `kernels.rs`.
+const UB: usize = 256;
 
 /// Swap rows and columns p < q of a symmetric matrix of which only the lower
 /// triangle is stored; columns before p hold L.
@@ -36,11 +39,27 @@ unsafe fn swap_symmetric<T>(f: *mut T, n: usize, p: usize, q: usize) {
     }
 }
 
-/// Partial L D L^T of the first `kf` columns of the lower triangle of an
-/// nf x nf front. Returns the number of pivots; `ids` is permuted alongside.
+/// B = D L^T (nb x m) for the pivots s0..s0+nb and the rows lo..lo+m of the
+/// panel `f` with leading dimension nf.
+unsafe fn dlt<T: Scalar>(f: *const T, nf: usize, s0: usize, nb: usize, lo: usize, m: usize, u: &mut Vec<T>) -> *const T {
+    u.clear();
+    u.resize(nb * m, T::ZERO);
+    for t in 0..nb {
+        let col = f.add((s0 + t) * nf);
+        let d = *col.add(s0 + t);
+        for j in 0..m {
+            u[j * nb + t] = *col.add(lo + j) * d;
+        }
+    }
+    u.as_ptr()
+}
+
+/// Partial L D L^T of a front of which only the first `kf` columns are given:
+/// `f` is nf x kf, its lower triangle is used, and the other columns are left
+/// to `update_rest`. Returns the number of pivots; `ids` is permuted alongside.
 ///
 /// # Safety
-/// `f` must address nf * nf entries, and `ids` have at least kf elements.
+/// `f` must address nf * kf entries, and `ids` have at least kf elements.
 unsafe fn ldlt_partial<T: Scalar>(f: *mut T, nf: usize, kf: usize, ids: &mut [usize], thresh: f64, w: &mut Work, par: bool) -> usize {
     let at = |i: usize, j: usize| f.add(i + j * nf);
     let mut npiv = 0;
@@ -52,19 +71,6 @@ unsafe fn ldlt_partial<T: Scalar>(f: *mut T, nf: usize, kf: usize, ids: &mut [us
             let b0 = npiv;
             let b1 = (b0 + NB).min(kend);
             let mut e1 = b1; // block columns from here on were rejected
-            // the pivots s0..npiv times D, for the update of the columns lo..hi
-            let mut dlt = |s0: usize, npiv: usize, lo: usize, hi: usize| {
-                let nb = npiv - s0;
-                u.clear();
-                u.resize(nb * (hi - lo), T::ZERO);
-                for t in 0..nb {
-                    let d = *at(s0 + t, s0 + t);
-                    for j in 0..hi - lo {
-                        u[j * nb + t] = *at(lo + j, s0 + t) * d;
-                    }
-                }
-                u.as_ptr()
-            };
             // swap the columns from..to with the last ones before `end`
             let mut set_aside = |from: usize, to: usize, end: usize| {
                 for i in 0..(to - from).min(end - to) {
@@ -103,16 +109,16 @@ unsafe fn ldlt_partial<T: Scalar>(f: *mut T, nf: usize, kf: usize, ids: &mut [us
                 let nb = npiv - s0;
                 if nb > 0 && s1 < b1 {
                     // (this writes above the diagonal, where nothing is stored)
-                    let b = dlt(s0, npiv, s1, b1);
+                    let b = dlt(f, nf, s0, nb, s1, b1 - s1, &mut u);
                     T::gemm_sub(nf - s1, b1 - s1, nb, at(s1, s0), nf, b, nb, at(s1, s1), nf, w, par);
                 }
                 e1 = set_aside(npiv, s1, e1);
             }
-            // update of the columns after the block, lower triangle only
-            let (nb, m) = (npiv - b0, nf - b1);
-            if nb > 0 && m > 0 {
-                let b = dlt(b0, npiv, b1, nf);
-                T::gemm_sub_lower(m, nb, at(b1, b0), nf, b, nb, at(b1, b1), nf, w, par);
+            // update of the panel columns after the block, lower triangle only
+            let (nb, rest) = (npiv - b0, kf - b1);
+            if nb > 0 && rest > 0 {
+                let b = dlt(f, nf, b0, nb, b1, rest, &mut u);
+                T::gemm_sub_lower(nf - b1, rest, nb, at(b1, b0), nf, b, nb, at(b1, b1), nf, w, par);
             }
             kend = set_aside(npiv, b1, kend);
         }
@@ -122,6 +128,24 @@ unsafe fn ldlt_partial<T: Scalar>(f: *mut T, nf: usize, kf: usize, ids: &mut [us
         }
         last = npiv;
         kend = kf;
+    }
+}
+
+/// The lower triangle of C (m x m, m = nf - kf) -= L D L^T, with the rows kf..nf
+/// of L in the first `np` columns of the panel `f`.
+///
+/// # Safety
+/// `f` must address nf * np entries and `c` m * m.
+unsafe fn update_rest<T: Scalar>(f: *const T, nf: usize, kf: usize, np: usize, c: *mut T, w: &mut Work, par: bool) {
+    let m = nf - kf;
+    let mut u: Vec<T> = vec![];
+    if m == 0 {
+        return;
+    }
+    for s0 in (0..np).step_by(UB) {
+        let nb = UB.min(np - s0);
+        let b = dlt(f, nf, s0, nb, kf, m, &mut u);
+        T::gemm_sub_lower(m, m, nb, f.add(s0 * nf + kf), nf, b, nb, c, m, w, par);
     }
 }
 
@@ -154,7 +178,12 @@ impl<T: Scalar> Fronts for Ldlt<'_, T> {
         let kf = ids.len();
         ids.extend_from_slice(&sym.sn_rows[s]);
         let nf = ids.len();
-        let mut front = self.pool.zeros(nf * nf)?;
+        let m = nf - kf;
+        // The front is stored as a panel (nf x kf), which becomes the factor,
+        // and the contribution block (m x m) for the parent, so that neither
+        // is copied unless pivots are rejected.
+        let mut panel = tree::zeros_huge(nf * kf)?;
+        let mut rest = self.pool.zeros(m * m)?;
         let locs: Vec<Vec<usize>> = MAPS.with(|mp| {
             let map = &mut mp.borrow_mut().0;
             if map.len() < sym.n {
@@ -165,7 +194,7 @@ impl<T: Scalar> Fronts for Ldlt<'_, T> {
             }
             for j in f..l {
                 let v = sym.order[j];
-                let col = &mut front[map[j] * nf..][..nf];
+                let col = &mut panel[map[j] * nf..][..nf];
                 let range = self.colptr[v]..self.colptr[v + 1];
                 for (&i, &x) in self.rowidx[range.clone()].iter().zip(&self.vals[range]) {
                     let pos = sym.pos[i];
@@ -183,7 +212,7 @@ impl<T: Scalar> Fronts for Ldlt<'_, T> {
         let loc_runs: Vec<_> = locs.iter().map(|l| runs(l)).collect();
         // SAFETY: writes only front columns lo..hi; concurrent calls get
         // disjoint ranges
-        let extend_add = |lo: usize, hi: usize, fr: *mut T| unsafe {
+        let extend_add = |lo: usize, hi: usize, panel: *mut T, rest: *mut T| unsafe {
             for ((c, loc), runs) in kids.iter().zip(&locs).zip(&loc_runs) {
                 let mc = loc.len();
                 let mut skip = 0; // runs above the diagonal
@@ -191,35 +220,39 @@ impl<T: Scalar> Fronts for Ldlt<'_, T> {
                     while runs[skip].0 + runs[skip].2 <= jj {
                         skip += 1;
                     }
-                    if loc[jj] < lo || loc[jj] >= hi {
+                    let j = loc[jj];
+                    if j < lo || j >= hi {
                         continue;
                     }
-                    let dst = fr.add(loc[jj] * nf);
+                    // the columns of `rest` start with row kf
+                    let (dst, first) = if j < kf { (panel.add(j * nf), 0) } else { (rest.add((j - kf) * m), kf) };
                     let src = &c.m[c.at + jj * c.ld..][..mc];
                     for &(from, to, len) in &runs[skip..] {
                         let cut = jj.saturating_sub(from);
                         for (i, &v) in src[from + cut..from + len].iter().enumerate() {
-                            *dst.add(to + cut + i) += v;
+                            *dst.add(to + cut + i - first) += v;
                         }
                     }
                 }
             }
         };
-        let fp = front.as_mut_ptr();
-        if !(par && tree::par_columns(ea, nf, |lo, hi, p| extend_add(lo, hi, p.0), fp)) {
-            extend_add(0, nf, fp);
+        let ptrs = (panel.as_mut_ptr(), rest.as_mut_ptr());
+        let job = |lo: usize, hi: usize, p: tree::Ptrs<(*mut T, *mut T)>| extend_add(lo, hi, p.0 .0, p.0 .1);
+        if !(par && tree::par_columns(ea, nf, job, ptrs)) {
+            extend_add(0, nf, ptrs.0, ptrs.1);
         }
         for c in kids {
             self.pool.give(c.m);
         }
 
         let thresh = self.diag_thresh.max(THRESHOLD);
-        // SAFETY: the front has nf * nf entries
-        let np = unsafe { ldlt_partial(front.as_mut_ptr(), nf, kf, &mut ids, thresh, w, par) };
+        // SAFETY: the panel has nf * kf entries, the rest m * m
+        let np = unsafe { ldlt_partial(panel.as_mut_ptr(), nf, kf, &mut ids, thresh, w, par) };
         let root = sym.sn_parent[s] == NONE;
         if np < kf {
             if root {
-                return Ok(((self.finish_root(front, nf, np, ids, w, par)?, ndel), None));
+                debug_assert!(m == 0);
+                return Ok(((self.finish_root(panel, nf, np, ids, w, par)?, ndel), None));
             }
             // Give up before the fronts become huge: LU also finds pivots off
             // the diagonal. The total does not depend on the order of the
@@ -229,38 +262,42 @@ impl<T: Scalar> Fronts for Ldlt<'_, T> {
                 return Err(Error::Singular);
             }
         }
-        let mut lpan = tree::zeros_huge(nf * np)?;
-        for q in 0..np {
-            lpan[q * nf + q..(q + 1) * nf].copy_from_slice(&front[q * nf + q..(q + 1) * nf]);
+        // SAFETY: as above
+        unsafe { update_rest(panel.as_ptr(), nf, kf, np, rest.as_mut_ptr(), w, par) };
+        let mut up = None;
+        if !root && nf > np {
+            let (rows, ndel) = (ids[np..].to_vec(), kf - np);
+            if ndel > 0 {
+                // the rejected columns of the panel go before the others
+                let size = nf - np;
+                let mut all = self.pool.zeros(size * size)?;
+                for j in 0..ndel {
+                    all[j * size + j..(j + 1) * size].copy_from_slice(&panel[(np + j) * nf + np + j..(np + j + 1) * nf]);
+                }
+                for j in 0..m {
+                    all[(ndel + j) * size + ndel + j..(ndel + j + 1) * size].copy_from_slice(&rest[j * m + j..(j + 1) * m]);
+                }
+                self.pool.give(std::mem::replace(&mut rest, all));
+                panel.truncate(nf * np);
+                panel.shrink_to_fit();
+            }
+            up = Some(Contribution { rows, cols: vec![], ndel, m: rest, at: 0, ld: nf - np });
+        }
+        // the updates left numbers above the diagonal
+        for (q, col) in panel.chunks_exact_mut(nf).enumerate() {
+            col[..q].fill(T::ZERO);
         }
         if let Some(rs) = self.scaling {
             // from R A R = L D L^T follows A = (R^-1 L S) (S^-1 D S^-1) (...)^T
             // with S: the factors of the pivots
             let r: Vec<f64> = ids.iter().map(|&i| rs[sym.order[i]]).collect();
             let rinv: Vec<f64> = r.iter().map(|r| 1.0 / r).collect();
-            for (q, col) in lpan.chunks_exact_mut(nf).enumerate() {
+            for (q, col) in panel.chunks_exact_mut(nf).enumerate() {
                 col[q] = col[q].scale(rinv[q] * rinv[q]);
                 col[q + 1..].iter_mut().zip(&rinv[q + 1..]).for_each(|(l, ri)| *l = l.scale(ri * r[q]));
             }
         }
-        let mut up = None;
-        if !root && nf > np {
-            let m = nf - np;
-            let (rows, ndel) = (ids[np..].to_vec(), kf - np);
-            if nf * nf <= m * m + m * m / 2 {
-                let m = std::mem::take(&mut front);
-                up = Some(Contribution { rows, cols: vec![], ndel, m, at: np * nf + np, ld: nf });
-            } else {
-                let mut cb = self.pool.zeros(m * m)?;
-                for jj in 0..m {
-                    let src = (np + jj) * nf + np;
-                    cb[jj * m + jj..(jj + 1) * m].copy_from_slice(&front[src + jj..src + m]);
-                }
-                up = Some(Contribution { rows, cols: vec![], ndel, m: cb, at: 0, ld: m });
-            }
-        }
-        self.pool.give(front);
-        Ok(((Front { np, nf, rows: ids.clone(), cols: ids, l: lpan, u: vec![], symmetric: true }, ndel), up))
+        Ok(((Front { np, nf, rows: ids.clone(), cols: ids, l: panel, u: vec![], symmetric: true }, ndel), up))
     }
 }
 
