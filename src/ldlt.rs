@@ -10,7 +10,7 @@
 
 use crate::error::Error;
 use crate::kernels::Work;
-use crate::lu::{axpy, lu_partial, max_mag, runs, Contribution, Front, MAPS, THRESHOLD};
+use crate::lu::{axpy, lu_partial, max_mag, runs, Contribution, Front, MAPS, THRESHOLD, UB};
 use crate::scalar::Scalar;
 use crate::symbolic::{Symbolic, NONE};
 use crate::tree::{self, Fronts};
@@ -19,9 +19,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// Pivots per block, and per sub-block of it.
 const NB: usize = 64;
 const SB: usize = 8;
-/// Pivots per update of the contribution block: those of one packed block in
-/// `kernels.rs`.
-const UB: usize = 256;
 
 /// Swap rows and columns p < q of a symmetric matrix of which only the lower
 /// triangle is stored; columns before p hold L.
@@ -226,7 +223,7 @@ impl<T: Scalar> Fronts for Ldlt<'_, T> {
                     }
                     // the columns of `rest` start with row kf
                     let (dst, first) = if j < kf { (panel.add(j * nf), 0) } else { (rest.add((j - kf) * m), kf) };
-                    let src = &c.m[c.at + jj * c.ld..][..mc];
+                    let src = &c.m[jj * mc..][..mc];
                     for &(from, to, len) in &runs[skip..] {
                         let cut = jj.saturating_sub(from);
                         for (i, &v) in src[from + cut..from + len].iter().enumerate() {
@@ -281,7 +278,7 @@ impl<T: Scalar> Fronts for Ldlt<'_, T> {
                 panel.truncate(nf * np);
                 panel.shrink_to_fit();
             }
-            up = Some(Contribution { rows, cols: vec![], ndel, m: rest, at: 0, ld: nf - np });
+            up = Some(Contribution { rows, cols: vec![], ndel, m: rest });
         }
         // the updates left numbers above the diagonal
         for (q, col) in panel.chunks_exact_mut(nf).enumerate() {
@@ -318,7 +315,7 @@ impl<T: Scalar> Ldlt<'_, T> {
         let mut row: Vec<usize> = (0..m).collect();
         let mut col = row.clone();
         // SAFETY: `rest` has m * m entries
-        let k = unsafe { lu_partial(rest.as_mut_ptr(), m, m, &mut row, &mut col, true, self.diag_thresh, w, par)? };
+        let (k, _) = unsafe { lu_partial(rest.as_mut_ptr(), m, m, &mut row, &mut col, true, self.diag_thresh, w, par)? };
         debug_assert!(k == m && col.iter().enumerate().all(|(i, &c)| i == c));
         // U = D L^T for the first pivots, and their L in the new row order
         for q in 0..np {

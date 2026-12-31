@@ -24,6 +24,9 @@ thread_local! {
 /// column is delayed to the parent front.
 pub const THRESHOLD: f64 = 0.01;
 const NB: usize = 32;
+/// Pivots per update of the contribution block: those of one packed block in
+/// `kernels.rs`.
+pub(crate) const UB: usize = 256;
 
 pub(crate) struct Front<T> {
     pub np: usize,
@@ -55,10 +58,8 @@ pub(crate) struct Contribution<T> {
     /// empty if the matrix is symmetric
     pub cols: Vec<usize>,
     pub ndel: usize,
-    /// column j is `m[at + j * ld..][..rows.len()]`
+    /// square, column-major
     pub m: Vec<T>,
-    pub at: usize,
-    pub ld: usize,
 }
 
 simd! {
@@ -134,8 +135,14 @@ pub(crate) fn runs(target: &[usize]) -> Vec<(usize, usize, usize)> {
     out
 }
 
-/// Partial LU of the first `kf` (fully summed) columns of an nf x nf front.
-/// Returns the number of pivots; rows/cols are permuted alongside.
+/// Partial LU of the first `kf` (fully summed) columns of a front; only these
+/// are given, `f` is nf x kf. The other columns are left to `solve_rest`.
+/// Returns the number of pivots and the exchanges of rows, in order; rows/cols
+/// are permuted alongside.
+///
+/// # Safety
+/// `f` must address nf * kf entries, and `rows` and `cols` have at least kf
+/// elements.
 pub(crate) unsafe fn lu_partial<T: Scalar>(
     f: *mut T,
     nf: usize,
@@ -146,8 +153,9 @@ pub(crate) unsafe fn lu_partial<T: Scalar>(
     diag_thresh: f64,
     w: &mut Work,
     par: bool,
-) -> Result<usize, Error> {
+) -> Result<(usize, Vec<(usize, usize)>), Error> {
     let ld = nf;
+    let mut swaps = vec![];
     let at = |i: usize, j: usize| f.add(i + j * ld);
     let mut npiv = 0usize;
     let mut kend = kf;
@@ -177,10 +185,11 @@ pub(crate) unsafe fn lu_partial<T: Scalar>(
             let piv = (*col.add(r)).mag();
             if piv > 0.0 && (piv >= THRESHOLD * colmax || force) {
                 if r != p {
-                    for j in 0..nf {
+                    for j in 0..kf {
                         std::ptr::swap(at(p, j), at(r, j));
                     }
                     rows.swap(p, r);
+                    swaps.push((p, r));
                 }
                 let inv = T::ONE / *at(p, p);
                 for i in p + 1..nf {
@@ -223,28 +232,68 @@ pub(crate) unsafe fn lu_partial<T: Scalar>(
                 b1 = b1.min(kend);
             }
         }
-        // block update with pivots b0..npiv of the columns not in the panel
+        // update of the other candidate columns with the pivots b0..npiv
         let nb = npiv - b0;
-        if nb > 0 {
-            for t in 0..nb {
-                std::ptr::copy_nonoverlapping(at(b0, b0 + t), tri.as_mut_ptr().cast::<T>().add(t * nb), nb);
+        if nb > 0 && b1 < kend {
+            let tri = diagonal_block(f, nf, b0, nb, &mut tri);
+            for j in b1..kend {
+                lower_column::<T, 1>(std::slice::from_raw_parts_mut(at(b0, j), nb), tri);
             }
-            // SAFETY: just written
-            let tri = std::slice::from_raw_parts(tri.as_ptr().cast::<T>(), nb * nb);
-            for (c0, c1) in [(b1, kend), (kf, nf)] {
-                if c1 <= c0 {
-                    continue;
-                }
-                for j in c0..c1 {
-                    lower_column::<T, 1>(std::slice::from_raw_parts_mut(at(b0, j), nb), tri);
-                }
-                if npiv < nf {
-                    T::gemm_sub(nf - npiv, c1 - c0, nb, at(npiv, b0), ld, at(b0, c0), ld, at(npiv, c0), ld, w, par);
-                }
+            T::gemm_sub(nf - npiv, kend - b1, nb, at(npiv, b0), ld, at(b0, b1), ld, at(npiv, b1), ld, w, par);
+        }
+    }
+    Ok((npiv, swaps))
+}
+
+/// A copy of the nb x nb block at (b0, b0) of `f`, nb <= NB.
+///
+/// # Safety
+/// `f` must address the block.
+unsafe fn diagonal_block<T: Scalar>(
+    f: *const T, ld: usize, b0: usize, nb: usize, tri: &mut [std::mem::MaybeUninit<T>; NB * NB],
+) -> &[T] {
+    for t in 0..nb {
+        std::ptr::copy_nonoverlapping(f.add((b0 + t) * ld + b0), tri.as_mut_ptr().cast::<T>().add(t * nb), nb);
+    }
+    // SAFETY: just written
+    std::slice::from_raw_parts(tri.as_ptr().cast::<T>(), nb * nb)
+}
+
+/// Eliminate the first `np` pivots, found by `lu_partial`, from the other
+/// m = nf - kf columns of the front: `u` (kf x m) holds their fully summed rows
+/// and `c` (m x m) the rest.
+///
+/// # Safety
+/// `f` must address nf * np entries, `u` kf * m, and `c` m * m.
+unsafe fn solve_rest<T: Scalar>(
+    f: *const T, nf: usize, kf: usize, np: usize, swaps: &[(usize, usize)], u: *mut T, c: *mut T, w: &mut Work, par: bool,
+) {
+    let m = nf - kf;
+    if m == 0 {
+        return;
+    }
+    let mut tri = [const { std::mem::MaybeUninit::<T>::uninit() }; NB * NB];
+    if !swaps.is_empty() {
+        for j in 0..m {
+            for &(p, r) in swaps {
+                std::ptr::swap(u.add(j * kf + p), u.add(j * kf + r));
             }
         }
     }
-    Ok(npiv)
+    for b0 in (0..np).step_by(NB) {
+        let b1 = (b0 + NB).min(np);
+        let tri = diagonal_block(f, nf, b0, b1 - b0, &mut tri);
+        for j in 0..m {
+            lower_column::<T, 1>(std::slice::from_raw_parts_mut(u.add(j * kf + b0), b1 - b0), tri);
+        }
+        if b1 < kf {
+            // (also the rows whose pivots were rejected)
+            T::gemm_sub(kf - b1, m, b1 - b0, f.add(b0 * nf + b1), nf, u.add(b0), kf, u.add(b1), kf, w, par);
+        }
+    }
+    for b0 in (0..np).step_by(UB) {
+        T::gemm_sub(m, m, UB.min(np - b0), f.add(b0 * nf + kf), nf, u.add(b0), kf, c, m, w, par);
+    }
 }
 
 /// The matrix A in both orientations: column-compressed (`colptr`,
@@ -312,7 +361,14 @@ impl<T: Scalar> Fronts for Lu<'_, T> {
         rows.extend_from_slice(below);
         cols.extend_from_slice(below);
         let nf = rows.len();
-        let mut front = self.pool.zeros(nf * nf)?;
+        let m = nf - kf;
+        // The front is stored as the fully summed columns (nf x kf), the rest
+        // of the fully summed rows (kf x m), and the contribution block (m x m)
+        // for the parent. The first two become the factors, so nothing is
+        // copied unless pivots are rejected.
+        let mut lpan = tree::zeros_huge(nf * kf)?;
+        let mut upan = tree::zeros_huge(kf * m)?;
+        let mut rest = self.pool.zeros(m * m)?;
         // original entries: the lower part of each own column and the
         // strictly upper part of each own row, in elimination positions;
         // then the children's rows/columns translated to local indices
@@ -341,14 +397,18 @@ impl<T: Scalar> Fronts for Lu<'_, T> {
                 for p in self.colptr[v]..self.colptr[v + 1] {
                     let i = sym.pos[self.rowidx[p]];
                     if i >= j {
-                        front[cj + rmap[i]] += scaled(self.vals[p], self.rowidx[p], v);
+                        lpan[cj + rmap[i]] += scaled(self.vals[p], self.rowidx[p], v);
                     }
                 }
                 let rj = rmap[j];
                 for p in self.rowptr[v]..self.rowptr[v + 1] {
                     let c = sym.pos[self.colidx[p]];
                     if c > j {
-                        front[cmap[c] * nf + rj] += scaled(self.rvals[p], v, self.colidx[p]);
+                        let x = scaled(self.rvals[p], v, self.colidx[p]);
+                        match cmap[c] {
+                            q if q < kf => lpan[q * nf + rj] += x,
+                            q => upan[(q - kf) * kf + rj] += x,
+                        }
                     }
                 }
             }
@@ -357,10 +417,22 @@ impl<T: Scalar> Fronts for Lu<'_, T> {
                 .collect()
         });
         let ea: usize = kids.iter().map(|c| c.rows.len() * c.rows.len()).sum();
-        let row_runs: Vec<_> = locs.iter().map(|(lr, _)| runs(lr)).collect();
+        // the runs of rows in the fully summed part, and in the others
+        let row_runs: Vec<_> = locs
+            .iter()
+            .map(|(lr, _)| {
+                let mut runs = runs(lr);
+                if let Some(k) = runs.iter().position(|&(_, to, len)| to < kf && to + len > kf) {
+                    let (from, to, len) = runs[k];
+                    runs[k].2 = kf - to;
+                    runs.insert(k + 1, (from + kf - to, kf, len - (kf - to)));
+                }
+                runs
+            })
+            .collect();
         // SAFETY: writes only front columns lo..hi; concurrent calls get
         // disjoint ranges
-        let extend_add = |lo: usize, hi: usize, fr: *mut T| unsafe {
+        let extend_add = |lo: usize, hi: usize, lpan: *mut T, upan: *mut T, rest: *mut T| unsafe {
             for ((c, (lr, lc)), runs) in kids.iter().zip(&locs).zip(&row_runs) {
                 let mc = lr.len();
                 for jj in 0..mc {
@@ -368,9 +440,15 @@ impl<T: Scalar> Fronts for Lu<'_, T> {
                     if dc < lo || dc >= hi {
                         continue;
                     }
-                    let dst = fr.add(dc * nf);
-                    let src = &c.m[c.at + jj * c.ld..][..mc];
+                    let src = &c.m[jj * mc..][..mc];
                     for &(from, to, len) in runs {
+                        let (dst, to) = if dc < kf {
+                            (lpan.add(dc * nf), to)
+                        } else if to < kf {
+                            (upan.add((dc - kf) * kf), to)
+                        } else {
+                            (rest.add((dc - kf) * m), to - kf)
+                        };
                         for (i, &v) in src[from..from + len].iter().enumerate() {
                             *dst.add(to + i) += v;
                         }
@@ -378,22 +456,44 @@ impl<T: Scalar> Fronts for Lu<'_, T> {
                 }
             }
         };
-        let fp = front.as_mut_ptr();
-        if !(par && tree::par_columns(ea, nf, |lo, hi, p| extend_add(lo, hi, p.0), fp)) {
-            extend_add(0, nf, fp);
+        let ptrs = (lpan.as_mut_ptr(), upan.as_mut_ptr(), rest.as_mut_ptr());
+        let job = |lo: usize, hi: usize, p: tree::Ptrs<(*mut T, *mut T, *mut T)>| {
+            let (l, u, c) = p.0;
+            extend_add(lo, hi, l, u, c)
+        };
+        if !(par && tree::par_columns(ea, nf, job, ptrs)) {
+            extend_add(0, nf, ptrs.0, ptrs.1, ptrs.2);
         }
         for c in kids {
             self.pool.give(c.m);
         }
-        let force = sym.sn_parent[s] == NONE;
-        let np = unsafe { lu_partial(front.as_mut_ptr(), nf, kf, &mut rows, &mut cols, force, self.diag_thresh, w, par)? };
-        let mut lpan = tree::zeros_huge(nf * np)?;
-        for q in 0..np {
-            lpan[q * nf..(q + 1) * nf].copy_from_slice(&front[q * nf..(q + 1) * nf]);
-        }
-        let mut upan = tree::zeros_huge(np * (nf - np))?;
-        for c in np..nf {
-            upan[(c - np) * np..(c - np + 1) * np].copy_from_slice(&front[c * nf..c * nf + np]);
+        let root = sym.sn_parent[s] == NONE;
+        // SAFETY: the sizes are those of the three buffers
+        let np = unsafe {
+            let (np, swaps) = lu_partial(lpan.as_mut_ptr(), nf, kf, &mut rows, &mut cols, root, self.diag_thresh, w, par)?;
+            solve_rest(lpan.as_ptr(), nf, kf, np, &swaps, upan.as_mut_ptr(), rest.as_mut_ptr(), w, par);
+            np
+        };
+        if np < kf {
+            // the rejected rows and columns go to the parent before the others
+            let size = nf - np;
+            let mut all = self.pool.zeros(size * size)?;
+            let mut u = tree::zeros_huge(np * size)?;
+            for j in 0..size {
+                let (above, below) = if j < kf - np {
+                    lpan[(np + j) * nf..][..nf].split_at(np)
+                } else {
+                    let j = j - (kf - np);
+                    all[(kf - np + j) * size + kf - np..][..m].copy_from_slice(&rest[j * m..][..m]);
+                    upan[j * kf..][..kf].split_at(np)
+                };
+                u[j * np..][..np].copy_from_slice(above);
+                all[j * size..][..below.len()].copy_from_slice(below);
+            }
+            upan = u;
+            self.pool.give(std::mem::replace(&mut rest, all));
+            lpan.truncate(nf * np);
+            lpan.shrink_to_fit();
         }
         if let Some((rs, cs)) = self.scaling {
             // back to factors of the matrix itself: from R A C = L U follows
@@ -414,23 +514,9 @@ impl<T: Scalar> Fronts for Lu<'_, T> {
             }
         }
         let mut up = None;
-        if sym.sn_parent[s] != NONE && nf > np {
-            let m = nf - np;
-            let (rows, cols, ndel) = (rows[np..].to_vec(), cols[np..].to_vec(), kf - np);
-            if nf * nf <= m * m + m * m / 2 {
-                // few pivots: pass on the front itself
-                let m = std::mem::take(&mut front);
-                up = Some(Contribution { rows, cols, ndel, m, at: np * nf + np, ld: nf });
-            } else {
-                let mut cb = self.pool.zeros(m * m)?;
-                for jj in 0..m {
-                    let src = (np + jj) * nf + np;
-                    cb[jj * m..(jj + 1) * m].copy_from_slice(&front[src..src + m]);
-                }
-                up = Some(Contribution { rows, cols, ndel, m: cb, at: 0, ld: m });
-            }
+        if !root && nf > np {
+            up = Some(Contribution { rows: rows[np..].to_vec(), cols: cols[np..].to_vec(), ndel: kf - np, m: rest });
         }
-        self.pool.give(front);
         Ok(((Front { np, nf, rows, cols, l: lpan, u: upan, symmetric: false }, ndel), up))
     }
 }
