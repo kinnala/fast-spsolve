@@ -19,13 +19,14 @@ The solver is multithreaded.
 
 ## Installation
 
-From a checkout, with a [Rust toolchain](https://rustup.rs) (1.89 or later):
-
 ```
 pip install fast-spsolve
 ```
 
-Python 3.10 or later, NumPy and SciPy are required.
+Python 3.10 or later, NumPy and SciPy are required. There are wheels for Linux
+(x86-64 and ARM), macOS (Apple Silicon) and Windows (x86-64). On other
+platforms, and to install from a checkout with `pip install .`, a
+[Rust toolchain](https://rustup.rs) (1.89 or later) is needed.
 
 ## Python
 
@@ -155,7 +156,8 @@ changes to the factorization.
 
 Workflow `tests.yml` runs the Python tests on Linux, macOS, Windows and in Pyodide, and
 the Rust tests on Linux, for every push to `main`. `wheels.yml`
-builds wheels when started by hand or for a tag `v*`.
+builds wheels when started by hand or for a tag `v*`, and publishes them on PyPI
+for a tag.
 
 ## License
 
