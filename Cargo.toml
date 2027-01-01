@@ -1,6 +1,6 @@
 [package]
 name = "fast-spsolve"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 # src/metis is under Apache-2.0, src/amd.rs also under MIT
 license = "BSD-3-Clause AND Apache-2.0 AND MIT"

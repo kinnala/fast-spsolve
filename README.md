@@ -82,6 +82,10 @@ version is single-threaded.
 
 ## Rust
 
+```
+cargo add fast-spsolve
+```
+
 ```rust
 use fast_spsolve::{Options, SparseLu, Trans};
 
