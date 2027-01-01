@@ -1,5 +1,5 @@
 # Builds the wheels and the source distribution and keeps them as artifacts of
-# the run. Nothing is published.
+# the run. For a tag v*, they are also published on PyPI.
 name: wheels
 
 on:
@@ -45,6 +45,26 @@ jobs:
           name: wheel-${{ matrix.os }}-${{ matrix.target }}
           path: dist
 
+  wasm:
+    name: Pyodide
+    runs-on: ubuntu-latest
+    env:
+      PYODIDE_VERSION: 314.0.8 # as in tests.yml
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: python3 -m pip install --user uv
+      - run: scripts/build_wasm.sh "$PYODIDE_VERSION"
+      - run: npm install --no-save "pyodide@$PYODIDE_VERSION"
+      - run: node scripts/test_wasm.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-pyodide
+          path: dist-wasm/*.whl
+          if-no-files-found: error
+
   sdist:
     runs-on: ubuntu-latest
     steps:
@@ -59,7 +79,7 @@ jobs:
           path: dist
 
   publish:
-    needs: [wheel, sdist]
+    needs: [wheel, wasm, sdist]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: pypi
